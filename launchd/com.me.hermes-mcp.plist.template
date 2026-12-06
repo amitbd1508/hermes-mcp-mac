@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  hermes-mcp LaunchAgent. scripts/install.sh replaces __HOME__ with your home directory
-  and writes the result to ~/Library/LaunchAgents/com.me.hermes-mcp.plist.
+  hermes-mcp LaunchAgent. scripts/install.sh fills in the folder you cloned this repo into and
+  your home directory, then writes the result to ~/Library/LaunchAgents/com.me.hermes-mcp.plist.
   No secrets here: BIND_ADDR and MCP_TOKEN are read from the mode-600 env file.
 -->
 <plist version="1.0">
@@ -12,17 +12,17 @@
 
     <key>ProgramArguments</key>
     <array>
-        <string>__HOME__/hermes-mcp-mac/.venv/bin/python</string>
+        <string>__APP_DIR__/.venv/bin/python</string>
         <string>-m</string>
         <string>hermes_mcp</string>
         <string>--env-file</string>
         <string>__HOME__/.config/hermes-mcp/env</string>
         <string>--config</string>
-        <string>__HOME__/hermes-mcp-mac/config.json</string>
+        <string>__APP_DIR__/config.json</string>
     </array>
 
     <key>WorkingDirectory</key>
-    <string>__HOME__/hermes-mcp-mac</string>
+    <string>__APP_DIR__</string>
 
     <!-- Start at login, and restart whenever it exits (crash, or Tailscale not up yet). -->
     <key>RunAtLoad</key>
