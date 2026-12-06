@@ -10,6 +10,14 @@ ENV_FILE="$ENV_DIR/env"
 LOG_DIR="$HOME/Library/Logs/hermes-mcp"
 PLIST_DST="$HOME/Library/LaunchAgents/com.me.hermes-mcp.plist"
 
+# The LaunchAgent is rendered with sed and is XML, so refuse paths that would break either.
+case "$APP_DIR$HOME" in
+  *[\#\&\<\>\"]*)
+    echo "Please clone into a folder whose path has no # & < > or \" characters (got: $APP_DIR)." >&2
+    exit 1
+    ;;
+esac
+
 PY=""
 for candidate in /opt/homebrew/bin/python3.13 /opt/homebrew/bin/python3.12 /usr/local/bin/python3.12 python3.13 python3.12; do
   if command -v "$candidate" >/dev/null 2>&1; then PY="$(command -v "$candidate")"; break; fi
@@ -60,7 +68,7 @@ chmod 600 "$APP_DIR/config.json"
 
 echo "==> Writing $PLIST_DST"
 mkdir -p "$HOME/Library/LaunchAgents"
-sed "s#__HOME__#$HOME#g" "$APP_DIR/launchd/com.me.hermes-mcp.plist.template" > "$PLIST_DST"
+sed -e "s#__APP_DIR__#$APP_DIR#g" -e "s#__HOME__#$HOME#g" "$APP_DIR/launchd/com.me.hermes-mcp.plist.template" > "$PLIST_DST"
 chmod 644 "$PLIST_DST"
 plutil -lint "$PLIST_DST"
 
@@ -72,6 +80,7 @@ if "$APP_DIR/.venv/bin/python" -m hermes_mcp --env-file "$ENV_FILE" --config "$A
   echo
   echo "Ready. Load it with:"
   echo "  launchctl bootstrap gui/\$(id -u) $PLIST_DST"
+  echo "(Already loaded from an earlier install? Run launchctl bootout gui/\$(id -u)/com.me.hermes-mcp first.)"
 else
   echo
   echo "Fix the configuration error above (usually config.json paths or BIND_ADDR), then re-run this script."

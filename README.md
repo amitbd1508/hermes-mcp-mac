@@ -4,39 +4,175 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/amitghoshcn)
 
-A small MCP server that lets **Hermes** (an AI agent on a Raspberry Pi) build and test your iOS apps on this Mac's **iOS Simulator** over **Tailscale**, and do nothing else.
+**Let an AI agent build and test your iOS apps on your Mac, without giving it a shell.**
 
-- Streamable HTTP MCP at `http://<tailscale-ip>:8765/mcp`, bound **only** to the Tailscale IP
-- `Authorization: Bearer <token>` required on every request (constant-time compare, failed-attempt lockout)
-- Exactly five tools: `list_projects`, `build_app`, `run_tests`, `list_simulators`, `get_last_log`
-- Built on the official MCP Python SDK (`mcp` 2.x, where FastMCP is now called `MCPServer`)
+hermes-mcp-mac is a small [MCP](https://modelcontextprotocol.io) server for macOS. Any MCP client on
+your [Tailscale](https://tailscale.com) network (Hermes on a Raspberry Pi, Claude Code on a laptop,
+Cursor, Claude Desktop) can ask it to build an allow-listed Xcode project for the iOS Simulator, run
+its tests, and read the logs. It can't do anything else.
+
+<!--
+  Demo GIF goes here. Record ~20 seconds of an agent calling list_projects -> build_app -> run_tests,
+  save it as docs/demo.gif, then replace this comment with:
+  <p align="center"><img src="docs/demo.gif" alt="An AI agent building and testing an iOS app through hermes-mcp-mac" width="720"></p>
+-->
 
 ```
- Raspberry Pi (Hermes)  ──Tailscale (WireGuard)──▶  Mac  100.x.y.z:8765/mcp
-                                                     │  1. Bearer token check + lockout
-                                                     │  2. Host header check
-                                                     │  3. allow list + strict input validation
-                                                     ▼
-                                     xcodebuild (iOS Simulator only, no signing)
+ Your agent (Pi, laptop, …)  ──Tailscale (WireGuard)──▶  Mac  100.x.y.z:8765/mcp
+                                                          │  1. Bearer token check + lockout
+                                                          │  2. Host header check
+                                                          │  3. Allow list + strict input validation
+                                                          ▼
+                                          xcodebuild (iOS Simulator only, no signing)
 ```
 
-## Requirements
+## Why it's safe to point an agent at
 
-- macOS with Xcode (license accepted) and at least one iOS Simulator runtime
-- Python 3.12 or 3.13
-- Tailscale on both the Mac and the calling machine
+The agent is treated as **untrusted**. It gets five tools and nothing more:
+
+- **No shell, ever.** `xcodebuild` and `xcrun simctl` run from fixed argument lists. Nothing the
+  agent sends is ever parsed by a shell.
+- **Allow list only.** The agent picks a project by *name* from your `config.json`. It can't name a
+  path, and scheme/configuration must match `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`, so no `-flags`, no
+  `KEY=VALUE` build settings, no spaces.
+- **No code signing.** Simulator SDK only, signing forced off. No device builds, archives, exports or
+  keychain access.
+- **Private network only.** The server refuses to start unless it is bound to a Tailscale (or
+  loopback) address, and every request needs a 256-bit bearer token. Wrong tokens trigger a lockout.
+- **Secrets stay out of output.** Build logs are redacted before the agent sees them, the token never
+  reaches child processes or logs, and every call is written to an audit log.
+
+The full threat model, including what this does **not** protect against, is in
+[SECURITY.md](SECURITY.md).
 
 ## Quick start
 
-```bash
-git clone https://github.com/amitbd1508/hermes-mcp-mac.git ~/hermes-mcp-mac
-```
+You need a Mac with **Xcode** (license accepted, one iOS Simulator runtime installed),
+**Python 3.12 or 3.13**, and **Tailscale** on both the Mac and the machine your agent runs on.
+[Prerequisites](#prerequisites-in-detail) has the exact commands if any of that is missing.
+
+**1. Clone and install** (creates a virtualenv, a mode-600 env file with your Tailscale IP and a fresh
+token, a `config.json`, and the LaunchAgent; then runs the tests):
 
 ```bash
+git clone https://github.com/amitbd1508/hermes-mcp-mac.git ~/hermes-mcp-mac
 bash ~/hermes-mcp-mac/scripts/install.sh
 ```
 
-Then list your projects in `~/hermes-mcp-mac/config.json` and start the agent (see [Setup](#setup) and [Start / stop](#start--stop)).
+The last step will say there's a configuration error. That's expected: `config.json` still lists
+example projects.
+
+**2. Add your projects** to `~/hermes-mcp-mac/config.json`. Each path is the folder that *contains*
+the `.xcodeproj` or `.xcworkspace`:
+
+```json
+{
+  "projects": {
+    "MyApp": "/Users/you/Developer/MyApp"
+  }
+}
+```
+
+**3. Check the config**, then **start the server** (it also starts at every login from now on):
+
+```bash
+~/hermes-mcp-mac/.venv/bin/python -m hermes_mcp --env-file ~/.config/hermes-mcp/env --config ~/hermes-mcp-mac/config.json --check
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.me.hermes-mcp.plist
+```
+
+`--check` prints `OK: will listen on http://100.x.y.z:8765/mcp with 1 project(s): MyApp`.
+
+**4. Get your URL and token** for the client:
+
+```bash
+cat ~/.config/hermes-mcp/env
+```
+
+`BIND_ADDR` is your Mac's Tailscale IP and `MCP_TOKEN` is the token. Your server URL is
+`http://<BIND_ADDR>:8765/mcp`.
+
+**5. Connect your agent** with one of the configs below, and ask it to "list my projects and build
+MyApp".
+
+## Connect a client
+
+All clients need the same three things:
+
+- **URL:** `http://<your-mac-tailscale-ip>:8765/mcp` (use the IP, not `localhost`, or the Host check
+  rejects it)
+- **Header:** `Authorization: Bearer <MCP_TOKEN>`
+- **Transport:** Streamable HTTP
+
+Builds can take several minutes, so raise the client's tool timeout where it has one. Store the token
+on the client machine like any other secret (a mode-600 file or a secret store, never in a prompt).
+
+### Hermes Agent
+
+In `~/.hermes/config.yaml`, with `HERMES_MAC_TOKEN=<MCP_TOKEN>` in `~/.hermes/.env`:
+
+```yaml
+mcp_servers:
+  mac:
+    url: "http://100.x.y.z:8765/mcp"
+    headers:
+      Authorization: "Bearer ${HERMES_MAC_TOKEN}"
+    timeout: 1500   # seconds; the default (300) is shorter than a cold build
+```
+
+### Claude Code
+
+```bash
+claude mcp add --transport http mac http://100.x.y.z:8765/mcp --header "Authorization: Bearer <MCP_TOKEN>"
+```
+
+### Cursor
+
+In `~/.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "mac": {
+      "url": "http://100.x.y.z:8765/mcp",
+      "headers": { "Authorization": "Bearer ${env:HERMES_MAC_TOKEN}" }
+    }
+  }
+}
+```
+
+### Claude Desktop (or any stdio-only client)
+
+Use the [`mcp-remote`](https://github.com/geelen/mcp-remote) bridge. Put the header in a mode-600
+file so the token stays out of the process list:
+
+```bash
+umask 077; echo "Authorization: Bearer <MCP_TOKEN>" > ~/.config/hermes-mcp/client-headers.txt
+```
+
+Then in `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "mac": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "http://100.x.y.z:8765/mcp", "--allow-http",
+               "--header-file", "/Users/you/.config/hermes-mcp/client-headers.txt"]
+    }
+  }
+}
+```
+
+`--allow-http` is needed because the URL is plain HTTP. That's fine here: the traffic runs inside
+Tailscale's encrypted WireGuard tunnel.
+
+### Lock it down with a Tailscale ACL (recommended)
+
+Allow only your agent's machine to reach port 8765:
+
+```json
+{ "action": "accept", "src": ["tag:hermes-pi"], "dst": ["tag:mac-builder:8765"] }
+```
 
 ## Tools
 
@@ -48,125 +184,13 @@ Then list your projects in `~/hermes-mcp-mac/config.json` and start the agent (s
 | `list_simulators` | none | Available iOS simulators: `name`, `udid`, `state`, `runtime`, newest runtime first |
 | `get_last_log` | `project`, `lines` (default 200, max 2000) | `log_path` and the tail of the most recent build or test log for that project |
 
-`project` must be an exact name from `list_projects`. `scheme` and `configuration` must match `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`. Anything else is rejected with an error before any process starts. Only one `build_app` or `run_tests` runs at a time; a second call gets a `busy` error immediately rather than queueing.
+`project` must be an exact name from `list_projects`. Anything invalid is rejected before any process
+starts. Only one `build_app` or `run_tests` runs at a time; a second call gets a `busy` error
+immediately rather than queueing. Builds are killed after 20 minutes by default.
 
-## Security model
+## Configuration
 
-The caller is treated as **untrusted**. What it can and cannot do:
-
-| It can | It cannot |
-|---|---|
-| Build or test a project **whose name is in `config.json`** | Name a path, or any project not in the allow list |
-| Pick a scheme/configuration matching `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$` | Pass options (`-foo`), build settings (`KEY=VALUE`), spaces or shell characters |
-| Build for the iOS Simulator with signing disabled | Build for devices, archive, export, sign, or touch the keychain |
-| Read the tail of *its own* build/test logs (redacted) | Read or write any other file |
-| Run one build at a time, killed after 20 minutes | Run any other command, install software, or start a shell |
-
-Under the hood:
-
-- **No shell, ever.** `xcodebuild` and `xcrun simctl` run from fixed argument lists (`create_subprocess_exec`, never `shell=True`), with the working directory set to the project folder.
-- **Minimal child environment.** Builds get only `PATH`, `HOME`, `LANG`, `USER`, `LOGNAME`, `TMPDIR` and `DEVELOPER_DIR`. `MCP_TOKEN` is never inherited (it is also removed from the server's own environment at startup).
-- **Signing off:** `CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=` plus `-sdk iphonesimulator`. `-hideShellScriptEnvironment` keeps build-phase environment dumps out of the logs.
-- **Swift package plugins and macros are NOT auto-trusted** (no `-skipPackagePluginValidation` / `-skipMacroValidation`). Trust them once in Xcode yourself.
-- **Redaction** of PEM blocks (keys, certificates), Bearer/Basic credentials, `password=`/`token=`/`secret=`-style pairs, URL credentials, JWTs, AWS/GitHub/Slack/Google/Stripe key shapes, 32+ character hex strings, and the live token, before any output is returned. This is a safety net, not a guarantee.
-- **Host header check** (DNS-rebinding protection): only `BIND_ADDR[:8765]` and anything in `ALLOWED_HOSTS` are accepted. Browsers (Origin header) are refused.
-- **Bind check:** the server refuses to start unless `BIND_ADDR` is a Tailscale address (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) or loopback. `0.0.0.0` and `::` are rejected.
-- **Env file check:** the server refuses an env file that isn't a regular file owned by you with mode `600` (symlinks are refused too).
-- **Rate limiting:** 5 failed auth attempts from one IP within 5 minutes lock that IP out for 15 minutes (HTTP 429, even with the right token). 30 failures across all IPs lock everyone out for 15 minutes.
-
-Remember that `xcodebuild` runs your project's own build-phase scripts. That's fine because the caller can't change your project files, but only allow-list projects you trust.
-
-## Files
-
-```
-~/hermes-mcp-mac/
-├── hermes_mcp/            server code (server.py, auth.py, config.py, runner.py, redact.py, validation.py)
-├── tests/                 pytest suite (validation, allow list, auth, rate limit, redaction, end-to-end)
-├── config.example.json    allow-list example → copy to config.json
-├── env.example            env file example  → ~/.config/hermes-mcp/env (mode 600)
-├── launchd/               LaunchAgent template + a rendered example
-├── scripts/install.sh     venv + deps + env file + plist + tests + config check
-├── .github/workflows/     CI: tests on macOS (Python 3.12 and 3.13)
-├── SECURITY.md · CONTRIBUTING.md · CHANGELOG.md · LICENSE
-└── README.md
-```
-
-Runtime locations:
-
-| What | Where |
-|---|---|
-| Secrets (`BIND_ADDR`, `MCP_TOKEN`) | `~/.config/hermes-mcp/env` (mode 600) |
-| Allow list | `~/hermes-mcp-mac/config.json` |
-| LaunchAgent | `~/Library/LaunchAgents/com.me.hermes-mcp.plist` |
-| Audit log (one JSON line per call: tool, project, time, result) | `~/Library/Logs/hermes-mcp/audit.log` |
-| Server log | `~/Library/Logs/hermes-mcp/server.log`, `launchd.out.log`, `launchd.err.log` |
-| Build/test logs (newest 30 per project kept) | `~/Library/Logs/hermes-mcp/builds/<project>/<timestamp>-build.log` |
-
-The token is never written to any log. uvicorn's access log records method, path and status only, never headers.
-
-## Setup
-
-### 1. Prerequisites
-
-```bash
-xcode-select -p
-```
-
-If that doesn't print an Xcode path, install Xcode from the App Store, then:
-
-```bash
-sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
-```
-
-```bash
-sudo xcodebuild -license accept
-```
-
-```bash
-xcodebuild -runFirstLaunch
-```
-
-Install at least one iOS Simulator runtime (Xcode → Settings → Components). You also need Python 3.12 or 3.13 (`brew install python@3.12`). Python 3.15 is too new for some dependencies.
-
-### 2. Generate a strong token
-
-```bash
-openssl rand -hex 32
-```
-
-That prints 64 hex characters (256 bits). `install.sh` does this for you if the env file doesn't exist yet.
-
-### 3. Find your Tailscale IP
-
-```bash
-tailscale ip -4
-```
-
-If `tailscale` isn't on your PATH, use the CLI inside the app: `/Applications/Tailscale.app/Contents/MacOS/Tailscale ip -4`. You get something like `100.101.102.103`.
-
-### 4. Install
-
-```bash
-bash ~/hermes-mcp-mac/scripts/install.sh
-```
-
-It creates `.venv`, installs dependencies, creates `~/.config/hermes-mcp/env` (mode 600) with your Tailscale IP and a fresh token if the file doesn't exist, creates `config.json` from the example if missing, writes the LaunchAgent plist, runs the tests, and validates the configuration. It does not start anything.
-
-To write the env file by hand instead:
-
-```bash
-mkdir -p ~/.config/hermes-mcp && chmod 700 ~/.config/hermes-mcp
-```
-
-```bash
-cp ~/hermes-mcp-mac/env.example ~/.config/hermes-mcp/env && chmod 600 ~/.config/hermes-mcp/env
-```
-
-Then edit the two values.
-
-### 5. Edit the allow list
-
-`~/hermes-mcp-mac/config.json`:
+### `config.json` (the allow list)
 
 ```json
 {
@@ -179,41 +203,34 @@ Then edit the two values.
 }
 ```
 
-- The path is the folder that **contains** the `.xcodeproj` / `.xcworkspace`. A single workspace is preferred over a project automatically. Set `container` only when the folder has several.
-- `test_simulator` is optional. Without it, tests run on a booted iPhone simulator, or else the iPhone with the newest iOS runtime. `list_simulators` shows the names.
-- The server re-reads `config.json` only on restart.
+- A single workspace is preferred over a project automatically. Set `container` only when the folder
+  has several.
+- `build_timeout_seconds` is optional (60 to 14400, default 1200).
+- `test_simulator` is optional. Without it, tests run on a booted iPhone simulator, or else the iPhone
+  with the newest iOS runtime. `list_simulators` shows the names.
+- The server reads `config.json` only at startup. Restart it after editing (see below).
 
-Check it:
+### `~/.config/hermes-mcp/env` (secrets, mode 600)
 
 ```bash
-~/hermes-mcp-mac/.venv/bin/python -m hermes_mcp --env-file ~/.config/hermes-mcp/env --config ~/hermes-mcp-mac/config.json --check
+BIND_ADDR=100.101.102.103        # tailscale ip -4
+MCP_TOKEN=<64 hex characters>    # openssl rand -hex 32
+# ALLOWED_HOSTS=my-mac.tail1234.ts.net   # optional: accept your MagicDNS name too
+# PORT=8765                              # optional
 ```
+
+`install.sh` writes this for you. The server refuses to start if the file is a symlink, isn't owned by
+you, or is readable by anyone else. To create it by hand, copy [`env.example`](env.example), then
+`chmod 600` it.
 
 ## Start / stop
 
-Start (and enable at login):
-
-```bash
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.me.hermes-mcp.plist
-```
-
-Status:
-
-```bash
-launchctl print gui/$(id -u)/com.me.hermes-mcp | grep -E "state|pid|last exit"
-```
-
-Restart (after editing `config.json` or the env file):
-
-```bash
-launchctl kickstart -k gui/$(id -u)/com.me.hermes-mcp
-```
-
-Stop (and keep it stopped until the next bootstrap):
-
-```bash
-launchctl bootout gui/$(id -u)/com.me.hermes-mcp
-```
+| | Command |
+|---|---|
+| Start (and at every login) | `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.me.hermes-mcp.plist` |
+| Status | `launchctl print gui/$(id -u)/com.me.hermes-mcp \| grep -E "state\|pid\|last exit"` |
+| Restart (after editing config or env) | `launchctl kickstart -k gui/$(id -u)/com.me.hermes-mcp` |
+| Stop (until the next bootstrap) | `launchctl bootout gui/$(id -u)/com.me.hermes-mcp` |
 
 Run in the foreground for debugging (stop the LaunchAgent first, since they share the port):
 
@@ -221,11 +238,12 @@ Run in the foreground for debugging (stop the LaunchAgent first, since they shar
 cd ~/hermes-mcp-mac && .venv/bin/python -m hermes_mcp --env-file ~/.config/hermes-mcp/env
 ```
 
-`KeepAlive` restarts the server if it crashes. If Tailscale isn't up yet at login, the bind fails and launchd retries every 10 seconds until it works.
+`KeepAlive` restarts the server if it crashes. If Tailscale isn't up yet at login, the bind fails and
+launchd retries every 10 seconds until it works.
 
-## Test it locally with curl
+## Test it with curl
 
-Load the values into your shell (this terminal only):
+Load the values into this terminal only (keeps the token out of your shell history):
 
 ```bash
 set -a; source ~/.config/hermes-mcp/env; set +a
@@ -237,73 +255,105 @@ No token, expect `401`:
 curl -s -o /dev/null -w "%{http_code}\n" -X POST "http://$BIND_ADDR:8765/mcp"
 ```
 
-Initialize:
-
-```bash
-curl -s -X POST "http://$BIND_ADDR:8765/mcp" -H "Authorization: Bearer $MCP_TOKEN" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}'
-```
-
-List the tools:
-
-```bash
-curl -s -X POST "http://$BIND_ADDR:8765/mcp" -H "Authorization: Bearer $MCP_TOKEN" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
-```
-
 Call `list_projects`:
 
 ```bash
-curl -s -X POST "http://$BIND_ADDR:8765/mcp" -H "Authorization: Bearer $MCP_TOKEN" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_projects","arguments":{}}}'
+curl -s -X POST "http://$BIND_ADDR:8765/mcp" -H "Authorization: Bearer $MCP_TOKEN" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_projects","arguments":{}}}'
 ```
 
-Build (replace `MyApp`/scheme). This can take minutes:
+Build (replace `MyApp` and the scheme). This can take minutes:
 
 ```bash
-curl -s --max-time 1500 -X POST "http://$BIND_ADDR:8765/mcp" -H "Authorization: Bearer $MCP_TOKEN" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"build_app","arguments":{"project":"MyApp","scheme":"MyApp"}}}'
+curl -s --max-time 1500 -X POST "http://$BIND_ADDR:8765/mcp" -H "Authorization: Bearer $MCP_TOKEN" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"build_app","arguments":{"project":"MyApp","scheme":"MyApp"}}}'
 ```
 
-Responses arrive as Server-Sent Events (`event: message` / `data: {...}`). The server runs in stateless mode, so no session ID is needed between calls. Avoid putting the token on the command line on a shared machine (it shows up in `ps`). Sourcing the env file as above keeps it out of your shell history.
+Responses arrive as Server-Sent Events (`event: message` / `data: {...}`). The server is stateless,
+so no `initialize` or session ID is needed between calls. Five wrong tokens lock your IP out for 15
+minutes; `launchctl kickstart -k` clears the lockout.
 
-The Host check means you must use the IP you bound to (not `localhost`). Repeated wrong tokens will lock you out for 15 minutes; `launchctl kickstart -k` clears the lockout.
+## Files and logs
 
-## Connect Hermes
+| What | Where |
+|---|---|
+| Secrets (`BIND_ADDR`, `MCP_TOKEN`) | `~/.config/hermes-mcp/env` (mode 600) |
+| Allow list | `config.json` in the folder you cloned into |
+| LaunchAgent | `~/Library/LaunchAgents/com.me.hermes-mcp.plist` |
+| Audit log (one JSON line per call: tool, project, time, result) | `~/Library/Logs/hermes-mcp/audit.log` |
+| Server log | `~/Library/Logs/hermes-mcp/server.log`, `launchd.out.log`, `launchd.err.log` |
+| Build/test logs (newest 30 per project kept) | `~/Library/Logs/hermes-mcp/builds/<project>/<timestamp>-build.log` |
 
-- **URL:** `http://<your-mac-tailscale-ip>:8765/mcp`
-- **Header:** `Authorization: Bearer <the MCP_TOKEN value>`
-- **Transport:** Streamable HTTP
+The token is never written to any log. uvicorn's access log records method, path and status only.
 
-The traffic is plain HTTP inside Tailscale's WireGuard tunnel, which is encrypted end to end between the Pi and the Mac. Store the token on the Pi with the same care (a 600 file or a secret store, not in a prompt).
+## Prerequisites in detail
 
-**Strongly recommended:** add a Tailscale ACL so only the Pi can reach this port, for example:
-
-```json
-{ "action": "accept", "src": ["tag:hermes-pi"], "dst": ["tag:mac-builder:8765"] }
+```bash
+xcode-select -p
 ```
+
+If that doesn't print an Xcode path, install Xcode from the App Store, then:
+
+```bash
+sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+sudo xcodebuild -license accept
+xcodebuild -runFirstLaunch
+```
+
+Install at least one iOS Simulator runtime (Xcode → Settings → Components). For Python,
+`brew install python@3.12` (3.12 and 3.13 are the versions CI tests and `install.sh` looks for).
+
+For your Tailscale IP, run `tailscale ip -4`. If `tailscale` isn't on your PATH, use the CLI inside
+the app: `/Applications/Tailscale.app/Contents/MacOS/Tailscale ip -4`.
 
 ## Optional: run it as a separate, limited macOS user
 
-Running as your normal user is the default. For extra isolation, a dedicated **Standard** (non-admin) account means a compromise of the server, or of a build script, can't read your personal files, SSH keys, browser data or keychain.
+Running as your normal user is the default. For extra isolation, a dedicated **Standard** (non-admin)
+account means a compromise of the server, or of a build script, can't read your personal files, SSH
+keys, browser data or keychain.
 
 1. Create the user (or use System Settings → Users & Groups → Add User, type **Standard**):
    ```bash
    sudo sysadminctl -addUser hermesbuild -fullName "Hermes Build" -password -
    ```
-   (`-password -` prompts for the password so it doesn't land in your shell history.) Do **not** make it an admin.
-2. Log in as `hermesbuild` once (Fast User Switching), open Xcode once so it finishes its first-launch setup, and install a Simulator runtime if needed. Xcode and the license are system-wide; simulators and DerivedData are per-user.
-3. Give it its own copies of the projects, e.g. `git clone` them into `/Users/hermesbuild/Developer/`, and pull updates there. That's cleaner than granting it access to your home folder. If you must share a folder instead, give that one folder read/write access:
+   (`-password -` prompts for the password so it doesn't land in your shell history.) Do **not** make
+   it an admin.
+2. Log in as `hermesbuild` once (Fast User Switching), open Xcode once so it finishes its first-launch
+   setup, and install a Simulator runtime if needed. Xcode and the license are system-wide; simulators
+   and DerivedData are per-user.
+3. Give it its own copies of the projects, e.g. `git clone` them into `/Users/hermesbuild/Developer/`,
+   and pull updates there. That's cleaner than granting it access to your home folder. If you must
+   share a folder instead, give that one folder read/write access:
    ```bash
    chmod -R +a "hermesbuild allow list,search,readattr,readextattr,readsecurity,read,write,append,add_file,add_subdirectory,delete_child,file_inherit,directory_inherit" /Users/you/Developer/MyApp
    ```
-4. As `hermesbuild`, copy this folder to `/Users/hermesbuild/hermes-mcp-mac`, run `scripts/install.sh`, point `config.json` at the copies, and `launchctl bootstrap gui/$(id -u hermesbuild) ...` from that user's session.
-5. LaunchAgents and the Simulator need a GUI login session for that user. Leave `hermesbuild` logged in in the background (Fast User Switching) after a reboot; the agent starts when that user logs in. (A system LaunchDaemon with `UserName` can start without a login, but the Simulator is unreliable without a GUI session, so it isn't recommended here.)
-6. Don't add `hermesbuild` to your Apple ID or give it signing certificates. Simulator builds don't need them.
+4. As `hermesbuild`, clone this repo, run `scripts/install.sh`, point `config.json` at the copies, and
+   run `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.me.hermes-mcp.plist` from that
+   user's session.
+5. LaunchAgents and the Simulator need a GUI login session for that user. Leave `hermesbuild` logged
+   in in the background (Fast User Switching) after a reboot; the agent starts when that user logs
+   in. (A system LaunchDaemon with `UserName` can start without a login, but the Simulator is
+   unreliable without a GUI session, so it isn't recommended here.)
+6. Don't add `hermesbuild` to your Apple ID or give it signing certificates. Simulator builds don't
+   need them.
 
 ## Troubleshooting
 
-- `launchd.err.log` says `configuration error`: the server refuses bad config on purpose. The message names the problem (env file perms, `BIND_ADDR`, a project path).
-- `421 Misdirected Request`: the Host header didn't match. Use the IP, or add your MagicDNS name to `ALLOWED_HOSTS`.
-- `busy`: another build or test is running. Only one runs at a time.
-- A build fails on a package plugin/macro "must be enabled": open the project in Xcode once and trust it.
-- Tests fail with entitlement errors: some apps (App Groups, Keychain sharing) need signing even on the Simulator. This server keeps signing off by design.
+- **`install.sh` ends with `configuration error`:** expected until `config.json` lists real project
+  folders. Fix what the message names, then run the `--check` command again.
+- **`Bootstrap failed: 5: Input/output error`:** the agent is already loaded. Use
+  `launchctl kickstart -k …` to restart it, or `bootout` then `bootstrap` after re-running the
+  installer.
+- **`launchd.err.log` says `configuration error`:** the server refuses bad config on purpose. The
+  message names the problem (env file permissions, `BIND_ADDR`, a project path).
+- **`421 Misdirected Request`:** the Host header didn't match. Connect by IP, or add your MagicDNS
+  name to `ALLOWED_HOSTS` and restart.
+- **`429`:** too many wrong tokens. Check the token in your client, then `launchctl kickstart -k`.
+- **The client times out during a build:** raise the client's tool timeout (see
+  [Connect a client](#connect-a-client)).
+- **`busy`:** another build or test is running. Only one runs at a time.
+- **A package plugin or macro "must be enabled":** open the project in Xcode once and trust it. The
+  server deliberately doesn't auto-trust them.
+- **Tests fail with entitlement errors:** some apps (App Groups, Keychain sharing) need signing even
+  on the Simulator. This server keeps signing off by design.
 
 ## Running the tests
 
@@ -311,11 +361,17 @@ Running as your normal user is the default. For extra isolation, a dedicated **S
 cd ~/hermes-mcp-mac && .venv/bin/python -m pytest -q
 ```
 
-The suite covers input validation, the allow list, config/env-file checks, auth and rate limiting, redaction, argv construction, the timeout kill, the one-build lock, and the full MCP request path with a fake `xcodebuild`. It never runs the real `xcodebuild`. CI runs it on macOS for every push and pull request.
+The suite covers input validation, the allow list, config and env-file checks, auth and rate limiting,
+redaction, argv construction, the timeout kill, the one-build lock, and the full MCP request path with
+a fake `xcodebuild`. It never runs the real `xcodebuild`. CI runs it on macOS for every push and pull
+request.
 
 ## Contributing and security
 
-Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first: this project deliberately does very little, and new capabilities have to keep it that way. To report a vulnerability, use GitHub's private reporting as described in [SECURITY.md](SECURITY.md), not a public issue. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first: this project deliberately
+does very little, and new capabilities have to keep it that way. To report a vulnerability, use
+GitHub's private reporting as described in [SECURITY.md](SECURITY.md), not a public issue. Changes are
+listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Support
 

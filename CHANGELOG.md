@@ -4,6 +4,19 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- `install.sh` now writes the LaunchAgent with the folder you actually cloned into. Before, the
+  LaunchAgent always pointed at `~/hermes-mcp-mac`, so a clone anywhere else failed to start.
+
+### Changed
+
+- README rewritten for first-time users: why it's safe, a five-step quick start, and client configs
+  for Hermes Agent, Claude Code, Cursor and Claude Desktop.
+- SECURITY.md now includes a full threat model (assets, adversaries, mitigations, residual risk).
+
 ## [1.0.0] - 2026-12-06
 
 ### Added
