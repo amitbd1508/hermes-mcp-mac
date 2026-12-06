@@ -1,0 +1,11 @@
+{
+  "projects": {
+    "MyApp": "/Users/YOURNAME/Developer/MyApp",
+    "OtherApp": {
+      "path": "/Users/YOURNAME/Developer/OtherApp",
+      "container": "OtherApp.xcworkspace"
+    }
+  },
+  "build_timeout_seconds": 1200,
+  "test_simulator": "iPhone 16"
+}

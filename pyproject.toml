@@ -1,0 +1,34 @@
+[project]
+name = "hermes-mcp-mac"
+version = "1.0.0"
+description = "A small, locked-down MCP server that lets a remote AI agent build and test iOS apps on the Simulator over Tailscale."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12,<3.15"
+dependencies = [
+    "mcp>=2.3,<3",
+    "uvicorn>=0.30",
+]
+keywords = ["mcp", "model-context-protocol", "xcode", "ios", "simulator", "tailscale", "ai-agent"]
+classifiers = [
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Build Tools",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[project.scripts]
+hermes-mcp = "hermes_mcp.server:main"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["hermes_mcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

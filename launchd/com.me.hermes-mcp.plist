@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Example of the rendered LaunchAgent, for a user named YOURNAME. You don't need to edit this:
+  scripts/install.sh renders com.me.hermes-mcp.plist.template for whoever runs it and writes
+  the result to ~/Library/LaunchAgents/com.me.hermes-mcp.plist.
+  No secrets here: BIND_ADDR and MCP_TOKEN are read from the mode-600 env file.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.me.hermes-mcp</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/YOURNAME/hermes-mcp-mac/.venv/bin/python</string>
+        <string>-m</string>
+        <string>hermes_mcp</string>
+        <string>--env-file</string>
+        <string>/Users/YOURNAME/.config/hermes-mcp/env</string>
+        <string>--config</string>
+        <string>/Users/YOURNAME/hermes-mcp-mac/config.json</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/YOURNAME/hermes-mcp-mac</string>
+
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+
+    <key>Umask</key>
+    <integer>63</integer>
+
+    <key>ProcessType</key>
+    <string>Standard</string>
+
+    <key>StandardOutPath</key>
+    <string>/Users/YOURNAME/Library/Logs/hermes-mcp/launchd.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/YOURNAME/Library/Logs/hermes-mcp/launchd.err.log</string>
+</dict>
+</plist>

@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  hermes-mcp LaunchAgent. scripts/install.sh replaces __HOME__ with your home directory
+  and writes the result to ~/Library/LaunchAgents/com.me.hermes-mcp.plist.
+  No secrets here: BIND_ADDR and MCP_TOKEN are read from the mode-600 env file.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.me.hermes-mcp</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>__HOME__/hermes-mcp-mac/.venv/bin/python</string>
+        <string>-m</string>
+        <string>hermes_mcp</string>
+        <string>--env-file</string>
+        <string>__HOME__/.config/hermes-mcp/env</string>
+        <string>--config</string>
+        <string>__HOME__/hermes-mcp-mac/config.json</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>__HOME__/hermes-mcp-mac</string>
+
+    <!-- Start at login, and restart whenever it exits (crash, or Tailscale not up yet). -->
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+
+    <!-- New files readable by you only (umask 077). -->
+    <key>Umask</key>
+    <integer>63</integer>
+
+    <key>ProcessType</key>
+    <string>Standard</string>
+
+    <key>StandardOutPath</key>
+    <string>__HOME__/Library/Logs/hermes-mcp/launchd.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/Library/Logs/hermes-mcp/launchd.err.log</string>
+</dict>
+</plist>
