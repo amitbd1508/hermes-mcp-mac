@@ -2,6 +2,7 @@
 
 [![tests](https://github.com/amitbd1508/hermes-mcp-mac/actions/workflows/tests.yml/badge.svg)](https://github.com/amitbd1508/hermes-mcp-mac/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/amitghoshcn)
 
 A small MCP server that lets **Hermes** (an AI agent on a Raspberry Pi) build and test your iOS apps on this Mac's **iOS Simulator** over **Tailscale**, and do nothing else.
 
@@ -315,6 +316,12 @@ The suite covers input validation, the allow list, config/env-file checks, auth 
 ## Contributing and security
 
 Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first: this project deliberately does very little, and new capabilities have to keep it that way. To report a vulnerability, use GitHub's private reporting as described in [SECURITY.md](SECURITY.md), not a public issue. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+
+## Support
+
+If this project saved you time, you can [buy me a coffee](https://buymeacoffee.com/amitghoshcn) ☕
+
+<a href="https://buymeacoffee.com/amitghoshcn"><img src="https://img.buymeacoffee.com/button-api/?text=Buy%20me%20a%20coffee&emoji=%E2%98%95&slug=amitghoshcn&button_colour=FFDD00&font_colour=000000&font_family=Inter&outline_colour=000000&coffee_colour=ffffff" alt="Buy Me a Coffee" height="45"></a>
 
 ## License
 
