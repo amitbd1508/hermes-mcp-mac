@@ -94,6 +94,155 @@ cat ~/.config/hermes-mcp/env
 **5. Connect your agent** with one of the configs below, and ask it to "list my projects and build
 MyApp".
 
+Or let an AI agent do all of this for you: see [Install with an AI agent](#install-with-an-ai-agent).
+
+## Install with an AI agent
+
+Rather not run the steps yourself? Paste one of these prompts into an AI agent and it will do the
+setup for you.
+
+- **Prompt 1** installs the server **on the Mac**. Give it to an agent that can run commands on that
+  Mac, such as Claude Code, or Hermes if it has a shell there.
+- **Prompt 2** connects an agent **to** the server (Hermes Agent, Claude Code, Cursor or Claude
+  Desktop). Run it on the machine where that agent lives.
+
+Both prompts tell the agent to stop and ask before anything that needs `sudo` or a decision from you,
+and never to print your token in the chat.
+
+### Prompt 1: install on the Mac
+
+````text
+Install and start the hermes-mcp-mac MCP server on this Mac, end to end, from
+https://github.com/amitbd1508/hermes-mcp-mac. It's a small MCP server that lets an AI agent build and
+test my iOS apps on this Mac's iOS Simulator over Tailscale. Treat the repo's README as the source of
+truth. Work step by step, check each step before moving on, and summarize what you did at the end.
+
+Rules:
+- Never print, echo, log or paste the token (MCP_TOKEN) in the chat or in command output. Read it
+  only from ~/.config/hermes-mcp/env, and only when a step needs it.
+- Don't run sudo yourself. If a step needs sudo, give me the exact command and wait for me.
+- Don't weaken any security setting: bind only to the Tailscale IP, keep the env file mode 600, keep
+  the bearer token and the Host check.
+- If something fails, show me the error, explain it in one line, fix it, and continue.
+
+Steps:
+1. Prerequisites. Check each one and tell me what's missing:
+   - Xcode: `xcode-select -p` prints an Xcode path and `xcodebuild -version` works. If the license
+     isn't accepted, ask me to run `sudo xcodebuild -license accept`. Then run
+     `xcodebuild -runFirstLaunch`.
+   - An iOS Simulator runtime: `xcrun simctl list runtimes` shows an iOS runtime. If none, tell me
+     to add one in Xcode > Settings > Components.
+   - Python 3.12 or 3.13 (install.sh accepts only these). If missing and Homebrew is installed, run
+     `brew install python@3.12`.
+   - Tailscale, connected: `tailscale ip -4` (or
+     `/Applications/Tailscale.app/Contents/MacOS/Tailscale ip -4`) prints a 100.x.y.z address. If
+     not, ask me to install Tailscale and sign in, and wait.
+2. Get the code. If ~/hermes-mcp-mac doesn't exist, run
+   `git clone https://github.com/amitbd1508/hermes-mcp-mac.git ~/hermes-mcp-mac`.
+   If it does, run `git -C ~/hermes-mcp-mac pull --ff-only`.
+3. Run `bash ~/hermes-mcp-mac/scripts/install.sh`. It creates the virtualenv, writes
+   ~/.config/hermes-mcp/env (mode 600) with my Tailscale IP and a fresh token if that file doesn't
+   exist yet, creates config.json, writes the two LaunchAgents (server and watchdog) and runs the
+   tests. The tests must pass. A configuration error at the very end is expected on a first install,
+   because config.json still lists example projects. If BIND_ADDR in the env file is still
+   100.x.y.z, set it to my real Tailscale IP.
+4. Allow list. Ask me which Xcode projects the server may build. For each, get a short name and the
+   folder that contains the .xcodeproj or .xcworkspace. You may search ~/Developer and ~/Desktop and
+   suggest what you find, but let me confirm. Write them to ~/hermes-mcp-mac/config.json with
+   absolute paths, in the format from the README's "config.json (the allow list)" section. Use
+   "container" only when a folder holds more than one project or workspace. Then run this and make
+   sure it prints OK:
+   `~/hermes-mcp-mac/.venv/bin/python -m hermes_mcp --env-file ~/.config/hermes-mcp/env --config ~/hermes-mcp-mac/config.json --check`
+5. Start it and keep it running:
+   - If com.me.hermes-mcp is already loaded (`launchctl print gui/$(id -u)/com.me.hermes-mcp`
+     succeeds), run `launchctl bootout gui/$(id -u)/com.me.hermes-mcp` first. Then run
+     `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.me.hermes-mcp.plist`.
+     RunAtLoad and KeepAlive make it start at every login and restart if it crashes.
+   - Do the same for the watchdog, com.me.hermes-mcp.watchdog, with
+     ~/Library/LaunchAgents/com.me.hermes-mcp.watchdog.plist. It checks the server at 8:00, 14:00
+     and 20:00 and restarts it if it doesn't answer. Run it once now with
+     `launchctl kickstart gui/$(id -u)/com.me.hermes-mcp.watchdog` and confirm the last line of
+     ~/Library/Logs/hermes-mcp/watchdog.log says "healthy".
+6. Verify without printing the token. Load it with `set -a; source ~/.config/hermes-mcp/env; set +a`
+   and use "$MCP_TOKEN" in the header (commands are in the README's "Test it with curl" section):
+   - A POST to http://$BIND_ADDR:8765/mcp with no token returns 401.
+   - With the token, tools/list returns exactly five tools: list_projects, build_app, run_tests,
+     list_simulators, get_last_log.
+   - list_projects returns the names I chose.
+7. Finish with a short summary:
+   - What you installed, and anything left for me to do.
+   - My server URL: http://<my Tailscale IP>:8765/mcp
+   - Where the token is: the MCP_TOKEN line in ~/.config/hermes-mcp/env. Tell me to copy it to the
+     agent's machine myself over a safe channel. Don't show it.
+   - Recommend the Tailscale ACL from the README so only my agent's machine can reach port 8765.
+   - Remind me to give Prompt 2 from the README to the agent that will use this server.
+````
+
+### Prompt 2: connect an agent to the server
+
+Replace `<MAC_TAILSCALE_IP>` first. Give the token to the agent only when it asks, and only in a
+private session; it saves it to a secret file and never repeats it.
+
+````text
+Connect this machine's AI agent to my hermes-mcp-mac MCP server. It runs on my Mac and lets you build
+and test my iOS apps on the Mac's iOS Simulator. The setup reference is the "Connect a client"
+section of https://github.com/amitbd1508/hermes-mcp-mac.
+
+Server details:
+- URL: http://<MAC_TAILSCALE_IP>:8765/mcp
+- Transport: Streamable HTTP (stateless, no session ID)
+- Auth: every request needs the header  Authorization: Bearer <MCP_TOKEN>
+  The token is the MCP_TOKEN line in ~/.config/hermes-mcp/env on the Mac. I'll give it to you.
+- Use the IP exactly as given. The server rejects other host names with 421 unless they're in
+  ALLOWED_HOSTS on the Mac.
+
+Rules:
+- Save the token as a secret (a mode-600 env file or the client's secret store). Never print it in
+  the chat or in a config file you show me.
+- Five wrong tokens from one IP lock it out for 15 minutes, so don't retry blindly.
+- Builds can take several minutes: set the client's tool timeout to at least 1500 seconds where it
+  has one.
+
+Steps:
+1. Check that this machine is on my tailnet and can reach the Mac: `tailscale status` lists the Mac,
+   and `curl -s -o /dev/null -w "%{http_code}\n" -X POST http://<MAC_TAILSCALE_IP>:8765/mcp`
+   prints 401 (the server is up and wants the token). If it prints 000, stop and tell me.
+2. Ask me for the token and save it as a secret, as described below for this client.
+3. Add the server under the name "mac", for whichever agent this is:
+   - Hermes Agent (Nous Research): put HERMES_MAC_TOKEN=<token> in ~/.hermes/.env (chmod 600), then
+     add this to ~/.hermes/config.yaml, merging with any existing mcp_servers:
+       mcp_servers:
+         mac:
+           url: "http://<MAC_TAILSCALE_IP>:8765/mcp"
+           headers:
+             Authorization: "Bearer ${HERMES_MAC_TOKEN}"
+           timeout: 1500
+     Then run /reload-mcp in a Hermes chat, or restart Hermes.
+   - Claude Code: with the token loaded into HERMES_MAC_TOKEN in this shell only (not typed into the
+     chat), run
+       claude mcp add --transport http --scope user mac http://<MAC_TAILSCALE_IP>:8765/mcp --header "Authorization: Bearer $HERMES_MAC_TOKEN"
+     and check it with `claude mcp list`.
+   - Cursor: export HERMES_MAC_TOKEN in the environment Cursor starts from, and add to
+     ~/.cursor/mcp.json:
+       { "mcpServers": { "mac": { "url": "http://<MAC_TAILSCALE_IP>:8765/mcp",
+         "headers": { "Authorization": "Bearer ${env:HERMES_MAC_TOKEN}" } } } }
+   - Claude Desktop (or any stdio-only client), via the mcp-remote bridge (needs Node.js):
+     write the header to a mode-600 file,
+       umask 077; echo "Authorization: Bearer <token>" > ~/.config/hermes-mcp/client-headers.txt
+     then add this to ~/Library/Application Support/Claude/claude_desktop_config.json (Windows:
+     %APPDATA%\Claude\claude_desktop_config.json), merging with any existing mcpServers and using
+     the absolute path to the headers file:
+       { "mcpServers": { "mac": { "command": "npx",
+         "args": ["-y", "mcp-remote", "http://<MAC_TAILSCALE_IP>:8765/mcp", "--allow-http",
+                  "--header-file", "/Users/<me>/.config/hermes-mcp/client-headers.txt"] } } }
+     Then fully quit and reopen Claude Desktop.
+   - Any other MCP client: use the URL, Streamable HTTP and the Authorization header above.
+4. Test it: call list_projects (should return my project names) and list_simulators (should return
+   iOS simulators). Don't start a build unless I ask.
+5. Tell me what you configured and where, without showing the token. Remind me that the server only
+   builds projects in its allow list, only for the iOS Simulator, one build at a time.
+````
+
 ## Connect a client
 
 All clients need the same three things:
@@ -241,6 +390,24 @@ cd ~/hermes-mcp-mac && .venv/bin/python -m hermes_mcp --env-file ~/.config/herme
 `KeepAlive` restarts the server if it crashes. If Tailscale isn't up yet at login, the bind fails and
 launchd retries every 10 seconds until it works.
 
+### Watchdog
+
+`KeepAlive` only helps when the process exits. To also catch a server that's still running but no
+longer answering, `install.sh` writes a second LaunchAgent that runs `scripts/watchdog.sh` at 8:00,
+14:00 and 20:00. Any HTTP answer (including `401`) counts as healthy. If the server doesn't answer
+twice in a row, the watchdog restarts it with `launchctl kickstart -k`, and if the server isn't
+loaded at all, it loads it. The watchdog never reads or logs the token.
+
+| | Command |
+|---|---|
+| Enable | `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.me.hermes-mcp.watchdog.plist` |
+| Run a check now | `launchctl kickstart gui/$(id -u)/com.me.hermes-mcp.watchdog` |
+| See results | `tail ~/Library/Logs/hermes-mcp/watchdog.log` |
+| Disable | `launchctl bootout gui/$(id -u)/com.me.hermes-mcp.watchdog` |
+
+To check more or less often, edit the hours in `launchd/com.me.hermes-mcp.watchdog.plist.template`,
+re-run `install.sh`, then disable and enable the watchdog again.
+
 ## Test it with curl
 
 Load the values into this terminal only (keeps the token out of your shell history):
@@ -278,6 +445,8 @@ minutes; `launchctl kickstart -k` clears the lockout.
 | Secrets (`BIND_ADDR`, `MCP_TOKEN`) | `~/.config/hermes-mcp/env` (mode 600) |
 | Allow list | `config.json` in the folder you cloned into |
 | LaunchAgent | `~/Library/LaunchAgents/com.me.hermes-mcp.plist` |
+| Watchdog LaunchAgent (8:00, 14:00, 20:00) | `~/Library/LaunchAgents/com.me.hermes-mcp.watchdog.plist` |
+| Watchdog log | `~/Library/Logs/hermes-mcp/watchdog.log` |
 | Audit log (one JSON line per call: tool, project, time, result) | `~/Library/Logs/hermes-mcp/audit.log` |
 | Server log | `~/Library/Logs/hermes-mcp/server.log`, `launchd.out.log`, `launchd.err.log` |
 | Build/test logs (newest 30 per project kept) | `~/Library/Logs/hermes-mcp/builds/<project>/<timestamp>-build.log` |

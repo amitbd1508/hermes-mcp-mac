@@ -72,6 +72,13 @@ sed -e "s#__APP_DIR__#$APP_DIR#g" -e "s#__HOME__#$HOME#g" "$APP_DIR/launchd/com.
 chmod 644 "$PLIST_DST"
 plutil -lint "$PLIST_DST"
 
+WATCHDOG_DST="$HOME/Library/LaunchAgents/com.me.hermes-mcp.watchdog.plist"
+echo "==> Writing $WATCHDOG_DST (health check at 8:00, 14:00, 20:00)"
+chmod 755 "$APP_DIR/scripts/watchdog.sh"
+sed -e "s#__APP_DIR__#$APP_DIR#g" -e "s#__HOME__#$HOME#g" "$APP_DIR/launchd/com.me.hermes-mcp.watchdog.plist.template" > "$WATCHDOG_DST"
+chmod 644 "$WATCHDOG_DST"
+plutil -lint "$WATCHDOG_DST"
+
 echo "==> Running tests"
 (cd "$APP_DIR" && .venv/bin/python -m pytest -q tests)
 
@@ -81,6 +88,8 @@ if "$APP_DIR/.venv/bin/python" -m hermes_mcp --env-file "$ENV_FILE" --config "$A
   echo "Ready. Load it with:"
   echo "  launchctl bootstrap gui/\$(id -u) $PLIST_DST"
   echo "(Already loaded from an earlier install? Run launchctl bootout gui/\$(id -u)/com.me.hermes-mcp first.)"
+  echo "Then load the watchdog, which restarts the server if it stops answering:"
+  echo "  launchctl bootstrap gui/\$(id -u) $WATCHDOG_DST"
 else
   echo
   echo "Fix the configuration error above (usually config.json paths or BIND_ADDR), then re-run this script."

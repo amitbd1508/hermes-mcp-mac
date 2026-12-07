@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- Watchdog LaunchAgent (`scripts/watchdog.sh`, `com.me.hermes-mcp.watchdog`) that checks the server
+  at 8:00, 14:00 and 20:00 and restarts it if it stops answering. `install.sh` writes it.
+- README: copy-paste prompts for installing the server with an AI agent (Claude Code, Hermes) and
+  for connecting Hermes Agent, Claude Code, Cursor or Claude Desktop to it.
+
 ### Fixed
 
 - `install.sh` now writes the LaunchAgent with the folder you actually cloned into. Before, the

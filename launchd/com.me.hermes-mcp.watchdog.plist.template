@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  hermes-mcp watchdog. scripts/install.sh replaces __HOME__ and __APP_DIR__ and writes the
+  result to ~/Library/LaunchAgents/com.me.hermes-mcp.watchdog.plist.
+  Runs scripts/watchdog.sh three times a day; it restarts the server if it stops answering.
+  Change the hours below to check more or less often.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.me.hermes-mcp.watchdog</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>__APP_DIR__/scripts/watchdog.sh</string>
+    </array>
+
+    <key>StartCalendarInterval</key>
+    <array>
+        <dict><key>Hour</key><integer>8</integer><key>Minute</key><integer>0</integer></dict>
+        <dict><key>Hour</key><integer>14</integer><key>Minute</key><integer>0</integer></dict>
+        <dict><key>Hour</key><integer>20</integer><key>Minute</key><integer>0</integer></dict>
+    </array>
+
+    <key>StandardOutPath</key>
+    <string>__HOME__/Library/Logs/hermes-mcp/watchdog.log</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/Library/Logs/hermes-mcp/watchdog.log</string>
+</dict>
+</plist>
