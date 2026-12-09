@@ -351,7 +351,7 @@ every command they run times out after `build_timeout_seconds`.
 | Tool | Arguments | What it does |
 |---|---|---|
 | `sync_repo` | `branch` (must match `^[A-Za-z0-9._/-]+$`, no leading `-`, no `..`) | `git fetch`, `git checkout --detach origin/<branch>`, then `xcodegen` in `ios/` if `ios/project.yml` exists. Returns `commit` (`git log --oneline -1`). Never pushes, resets or deletes; git refuses the checkout if it would overwrite local changes. |
-| `ios_run_in_simulator` | `udid` (optional), `launch_args` (optional) | Boots the simulator (default: booted iPhone, else newest iPhone), opens Simulator.app if Xcode has it, installs the `.app` from the last `build_app`, launches the fixed `bundle_id`. `launch_args`: only `-demo-preview`, `-demo-bangla`, `-demo-rewrite`, `-demo-text <1-80 chars>`. |
+| `ios_run_in_simulator` | `udid` (optional), `launch_args` (optional) | Boots the simulator (default: booted iPhone, else newest iPhone), opens the simulator window (Simulator.app, or Device Hub on Xcode 27+), installs the `.app` from the last `build_app`, launches the fixed `bundle_id`. `launch_args`: only `-demo-preview`, `-demo-bangla`, `-demo-rewrite`, `-demo-text <1-80 chars>`. |
 | `ios_screenshot` | `udid` (optional) | PNG of the simulator as MCP image content. |
 | `android_build` | `task`: `assembleDebug`, `testDebugUnitTest`, `lintDebug` or `connectedDebugAndroidTest` | `./gradlew <task>` in `android/`. Returns `exit_code`, `last_lines` (100), `log_path`. Connected tests are pinned to the emulator via `ANDROID_SERIAL`. |
 | `android_emulator_start` | none | Starts the `lak_pixel` AVD headless (creates it once from the configured Pixel 7 / Google APIs arm64 image if missing) and waits for boot. The emulator keeps running across server restarts. |

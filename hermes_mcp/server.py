@@ -323,13 +323,18 @@ def create_server(settings: Settings) -> MCPServer:
                 raise runner.RunnerError("boot failed")
             await step("bootstatus", [runner.XCRUN, "simctl", "bootstatus", u, "-b"])
             code, dev = await runner.run_capture(["/usr/bin/xcode-select", "-p"], timeout=30)
-            sim_app = Path(dev.strip()) / "Applications" / "Simulator.app"
-            if code == 0 and sim_app.is_dir():
+            # Xcode <= 26 ships Simulator.app; Xcode 27+ replaced it with Device Hub.
+            dev_dir = Path(dev.strip()) if code == 0 else Path("/Applications/Xcode.app/Contents/Developer")
+            sim_app = dev_dir / "Applications" / "Simulator.app"
+            hub_app = dev_dir.parent / "Applications" / "DeviceHub.app"
+            if sim_app.is_dir():
                 await step("open Simulator.app",
                            [runner.OPEN, "-a", str(sim_app), "--args", "-CurrentDeviceUDID", u])
+            elif hub_app.is_dir():
+                await step("open Device Hub", [runner.OPEN, "-a", str(hub_app)])
             else:
-                steps.append({"step": "open Simulator.app", "exit_code": None,
-                              "output": "skipped: Simulator.app not found in the selected Xcode (simulator runs headless)"})
+                steps.append({"step": "open simulator window", "exit_code": None,
+                              "output": "skipped: neither Simulator.app nor Device Hub found (simulator runs headless)"})
             if not await step("install", [runner.XCRUN, "simctl", "install", u, str(app)]):
                 raise runner.RunnerError("install failed")
             if not await step("launch", [runner.XCRUN, "simctl", "launch", "--terminate-running-process",
