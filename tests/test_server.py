@@ -83,10 +83,12 @@ def test_foreign_host_header_rejected(client):
     assert rpc(client, "tools/list", headers={**HEADERS, "Host": "evil.example"})[0] == 421
 
 
-def test_only_the_five_tools_exist(client):
+def test_only_the_expected_tools_exist(client):
     _, msg = rpc(client, "tools/list")
     names = sorted(t["name"] for t in msg["result"]["tools"])
-    assert names == ["build_app", "get_last_log", "list_projects", "list_simulators", "run_tests"]
+    assert names == ["android_build", "android_emulator_start", "android_enable_keyboard", "android_install_launch",
+                     "android_screenshot", "build_app", "get_last_log", "ios_run_in_simulator", "ios_screenshot",
+                     "list_projects", "list_simulators", "run_tests", "sync_repo"]
 
 
 def test_list_projects(client):

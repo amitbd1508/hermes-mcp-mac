@@ -40,9 +40,15 @@ def _container_args(project: Project) -> list[str]:
     return [flag, str(project.container)]
 
 
-def build_argv(project: Project, scheme: str, configuration: str) -> list[str]:
+def derived_data_path(log_dir: Path, project: Project) -> Path:
+    """Fixed per-project DerivedData so run_in_simulator can find the last build's .app."""
+    return log_dir / "derived" / project.name
+
+
+def build_argv(project: Project, scheme: str, configuration: str, derived_data: Path | None = None) -> list[str]:
     scheme = validate_scheme(scheme)
     configuration = validate_configuration(configuration)
+    dd = ["-derivedDataPath", str(derived_data)] if derived_data is not None else []
     return [
         XCODEBUILD,
         *_container_args(project),
@@ -50,6 +56,7 @@ def build_argv(project: Project, scheme: str, configuration: str) -> list[str]:
         "-configuration", configuration,
         "-sdk", "iphonesimulator",
         "-destination", GENERIC_SIM_DESTINATION,
+        *dd,
         "-hideShellScriptEnvironment",
         "build",
         *SIGNING_OFF,
@@ -151,7 +158,9 @@ def _kill_group(proc: asyncio.subprocess.Process, sig: int) -> None:
         pass
 
 
-async def run_to_file(argv: list[str], cwd: Path, log_path: Path, timeout: float) -> ProcessResult:
+async def run_to_file(
+    argv: list[str], cwd: Path, log_path: Path, timeout: float, extra_env: dict[str, str] | None = None
+) -> ProcessResult:
     """Run argv (no shell) with stdout+stderr to log_path; kill the whole process group on timeout."""
     start = time.monotonic()
     log_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -165,7 +174,7 @@ async def run_to_file(argv: list[str], cwd: Path, log_path: Path, timeout: float
             stdin=asyncio.subprocess.DEVNULL,
             stdout=fd,
             stderr=asyncio.subprocess.STDOUT,
-            env=child_env(),
+            env={**child_env(), **(extra_env or {})},
             start_new_session=True,  # own process group, so the timeout kills xcodebuild's children too
         )
     finally:
@@ -191,13 +200,20 @@ async def run_to_file(argv: list[str], cwd: Path, log_path: Path, timeout: float
     return ProcessResult(exit_code=proc.returncode, timed_out=timed_out, duration=time.monotonic() - start)
 
 
-async def run_capture(argv: list[str], timeout: float) -> tuple[int | None, str]:
+async def run_capture(
+    argv: list[str], timeout: float, cwd: Path | None = None, extra_env: dict[str, str] | None = None,
+    merge_stderr: bool = False,
+) -> tuple[int | None, str]:
+    env = child_env()
+    if extra_env:
+        env.update(extra_env)
     proc = await asyncio.create_subprocess_exec(
         *argv,
+        cwd=str(cwd) if cwd is not None else None,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        env=child_env(),
+        stderr=asyncio.subprocess.STDOUT if merge_stderr else asyncio.subprocess.PIPE,
+        env=env,
         start_new_session=True,
     )
     try:
@@ -295,3 +311,70 @@ def summarize(output: str, action: str, result: ProcessResult) -> dict:
         text += f"; Swift Testing: {st['tests']} tests {st['status']}"
     summary["text"] = text
     return summary
+
+
+# ---------------------------------------------------------------- sync_repo / simulator helpers
+
+GIT = "/usr/bin/git"
+XCODEGEN_CANDIDATES = ("/opt/homebrew/bin/xcodegen", "/usr/local/bin/xcodegen")
+OPEN = "/usr/bin/open"
+GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "/usr/bin/false"}
+
+
+def find_xcodegen() -> str:
+    for c in XCODEGEN_CANDIDATES:
+        if os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    raise RunnerError("xcodegen not found (brew install xcodegen)")
+
+
+def git_argv(repo: Path, *args: str) -> list[str]:
+    return [GIT, "-C", str(repo), *args]
+
+
+def find_built_app(derived: Path, configuration: str = "Debug") -> Path:
+    products = derived / "Build" / "Products" / f"{configuration}-iphonesimulator"
+    apps = sorted(
+        (p for p in products.glob("*.app") if p.is_dir() and not p.is_symlink()),
+        key=lambda p: p.stat().st_mtime, reverse=True,
+    )
+    if not apps:
+        raise RunnerError("no built .app found; run build_app first")
+    return apps[0]
+
+
+def app_bundle_id(app: Path) -> str | None:
+    import plistlib
+    try:
+        with open(app / "Info.plist", "rb") as f:
+            return plistlib.load(f).get("CFBundleIdentifier")
+    except (OSError, plistlib.InvalidFileException):
+        return None
+
+
+# ---------------------------------------------------------------- android helpers
+
+
+def android_env(sdk: Path, java_home: Path, serial: str | None = None) -> dict[str, str]:
+    env = {
+        "ANDROID_HOME": str(sdk),
+        "ANDROID_SDK_ROOT": str(sdk),
+        "JAVA_HOME": str(java_home),
+        "PATH": f"{java_home}/bin:{sdk}/platform-tools:{sdk}/emulator:/usr/bin:/bin:/usr/sbin:/sbin",
+    }
+    if serial:
+        env["ANDROID_SERIAL"] = serial  # gradle/adb target this emulator only
+    return env
+
+
+def adb(sdk: Path) -> str:
+    return str(sdk / "platform-tools" / "adb")
+
+
+def parse_adb_devices(out: str) -> list[tuple[str, str]]:
+    rows = []
+    for line in out.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) >= 2:
+            rows.append((parts[0], parts[1]))
+    return rows

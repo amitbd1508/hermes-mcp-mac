@@ -54,10 +54,14 @@ is assumed to be under your control.
 
 | Threat | Mitigation |
 |---|---|
-| Caller runs an arbitrary command | No tool takes a command. `xcodebuild` and `xcrun simctl` run via `create_subprocess_exec` from fixed argument lists; `shell=True` is never used. |
+| Caller runs an arbitrary command | No tool takes a command. `xcodebuild`, `xcrun simctl`, `git`, `xcodegen`, `gradlew`, `avdmanager`, `emulator` and `adb` run via `create_subprocess_exec` from fixed argument lists; `shell=True` is never used. |
+| Caller abuses `sync_repo` (option injection, other repos, pushing) | `branch` must match `^[A-Za-z0-9._/-]+$` and may not start with `-`, `/` or `.`, or contain `..`. The repo path comes only from `config.json`. Only `fetch`, `checkout --detach origin/<branch>` and `log` are run; there is no push, reset, clean or delete. git prompts are disabled. |
+| Caller launches arbitrary apps or passes arbitrary arguments | iOS and Android launch only the `bundle_id` / `android_package` from `config.json`. Launch args and intent extras come from a fixed allow-list (`-demo-*` / `demo_*`); the free-text value is limited to 80 printable characters and shell-quoted before `adb shell`, because adb re-parses it on the device. |
+| Caller reaches a real Android device | Every adb call is pinned with `-s` to a serial matching `emulator-NNNN`; anything else is refused. `connectedDebugAndroidTest` runs with `ANDROID_SERIAL` set to that emulator. |
+| Caller runs arbitrary Gradle tasks | Only `assembleDebug`, `testDebugUnitTest`, `lintDebug` and `connectedDebugAndroidTest`. No release, signing, install-to-device or publish tasks. |
 | Caller injects options or build settings (`-exportArchive`, `CODE_SIGN_IDENTITY=…`, `OTHER_SWIFT_FLAGS=…`) | `scheme` and `configuration` must match `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`: no leading dash, no `=`, no spaces or shell characters. Rejected before any process starts. |
 | Caller builds an arbitrary path or project | The caller passes a project *name*; the path comes only from `config.json`. Unknown names are rejected. Config paths must be absolute directories, and overly broad paths (such as `/` or your home folder) are refused. |
-| Caller reads or writes arbitrary files | No tool takes a path. `get_last_log` reads only the newest log the server itself wrote for an allow-listed project, capped at 2000 lines. |
+| Caller reads or writes arbitrary files | No tool takes a path. `get_last_log` reads only the newest log the server itself wrote for an allow-listed project, capped at 2000 lines. Screenshots are written to a private temp folder (iOS) or streamed (Android) and returned as image content; nothing else is read. |
 | Caller produces a signed or device build | Builds always use `-sdk iphonesimulator` with `CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=`. There is no archive, export, install or device tool. |
 | Caller exhausts the Mac (fork bombs of builds, endless builds) | One build or test at a time (a second call gets `busy`, it isn't queued). Builds are killed after the timeout (20 minutes by default), whole process group included. Request bodies are capped at 256 KiB. |
 | Token is guessed or brute-forced | 256-bit random token (minimum 32 characters enforced), constant-time comparison. 5 failures from one IP in 5 minutes locks that IP for 15 minutes; 30 failures from all IPs locks everyone out for 15 minutes. |
@@ -96,7 +100,7 @@ Be honest with yourself about these before you turn it on:
 
 ## In scope for reports
 
-Anything that lets an MCP caller go beyond the five documented tools. For example:
+Anything that lets an MCP caller go beyond the thirteen documented tools. For example:
 
 - running a command other than the fixed `xcodebuild` / `xcrun simctl` invocations
 - building a project or path that isn't in `config.json`
@@ -105,6 +109,8 @@ Anything that lets an MCP caller go beyond the five documented tools. For exampl
 - getting around authentication or the failed-attempt lockout
 - the token, or other secrets, leaking into responses or logs
 - device builds, signing, or keychain access
+- adb reaching anything other than a local emulator, or launching an app other than the configured one
+- Gradle tasks other than the four allowed ones
 
 ## Out of scope for reports
 

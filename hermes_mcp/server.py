@@ -13,7 +13,11 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from mcp.server.mcpserver import MCPServer
+import shlex
+import shutil
+import tempfile
+
+from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 
@@ -21,7 +25,17 @@ from . import runner
 from .auth import BearerAuthMiddleware, FailureLimiter
 from .config import ConfigError, Settings, load_env_file, load_settings
 from .redact import redact
-from .validation import ValidationError, clamp_lines, resolve_project
+from .validation import (
+    ValidationError,
+    clamp_lines,
+    resolve_project,
+    validate_android_extras,
+    validate_android_task,
+    validate_branch,
+    validate_emulator_serial,
+    validate_launch_args,
+    validate_udid,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = PROJECT_ROOT / "config.json"
@@ -68,8 +82,11 @@ def create_server(settings: Settings) -> MCPServer:
     mcp = MCPServer(
         name="hermes-mcp-mac",
         instructions=(
-            "Builds and tests allow-listed iOS projects on this Mac's iOS Simulator. "
-            "Call list_projects first. Only one build or test runs at a time."
+            "Builds, tests and demos allow-listed iOS projects on this Mac's iOS Simulator. "
+            "Call list_projects first. Only one sync, build or test runs at a time. "
+            "iOS flow: sync_repo -> build_app -> ios_run_in_simulator -> ios_screenshot. "
+            "Android flow: sync_repo -> android_build -> android_emulator_start -> android_install_launch -> "
+            "android_screenshot (emulators only)."
         ),
     )
     build_lock = asyncio.Lock()
@@ -137,7 +154,7 @@ def create_server(settings: Settings) -> MCPServer:
         started = time.monotonic()
         proj = project_or_error("build_app", project, started)
         try:
-            argv = runner.build_argv(proj, scheme, configuration)
+            argv = runner.build_argv(proj, scheme, configuration, runner.derived_data_path(settings.log_dir, proj))
         except ValidationError as e:
             _audit("build_app", proj.name, "rejected", started, reason=str(e))
             raise ToolError(str(e)) from None
@@ -198,6 +215,385 @@ def create_server(settings: Settings) -> MCPServer:
         text = safe(runner.tail_file(path, n))
         _audit("get_last_log", proj.name, "ok", started, lines=n)
         return {"project": proj.name, "log_path": str(path), "lines": n, "text": text}
+
+    # ------------------------------------------------------------ demo tools
+
+    timeout = settings.build_timeout  # 20 min per command
+
+    def repo_project():
+        """The one allow-listed project that has a git repo configured (LocalAIKeyboard)."""
+        with_repo = [p for p in settings.projects.values() if p.repo is not None]
+        if len(with_repo) != 1:
+            raise ValidationError("exactly one project in config.json must have a \"repo\" for these tools")
+        return with_repo[0]
+
+    async def sim_list() -> list[dict]:
+        code, out = await runner.run_capture(runner.SIMCTL_LIST_ARGV, timeout=60)
+        if code != 0:
+            raise runner.RunnerError("could not list simulators (is Xcode installed?)")
+        return runner.parse_simulators(out)
+
+    async def pick_udid(udid: object) -> dict:
+        sims = await sim_list()
+        if udid is not None:
+            u = validate_udid(udid)
+            match = [s for s in sims if s["udid"].upper() == u]
+            if not match:
+                raise runner.RunnerError("no available simulator with that udid; see list_simulators")
+            return match[0]
+        return runner.choose_simulator(sims, None)  # booted iPhone first, else newest iPhone
+
+    @mcp.tool()
+    async def sync_repo(branch: str) -> dict:
+        """Fetch and check out origin/<branch> (detached) in ~/dev/local-ai-keyboard, then run xcodegen in ios/
+        if ios/project.yml exists.
+
+        Never pushes, never deletes files, never touches folders outside the project's repo.
+        Returns the checked-out commit (`git log --oneline -1`).
+        """
+        started = time.monotonic()
+        try:
+            proj = repo_project()
+            br = validate_branch(branch)
+        except ValidationError as e:
+            _audit("sync_repo", proj.name, "rejected", started, reason=str(e))
+            raise ToolError(str(e)) from None
+        if build_lock.locked():
+            _audit("sync_repo", proj.name, "busy", started)
+            raise ToolError(f"busy: a {busy.get('action')} of {busy.get('project')} is already running; try later")
+        async with build_lock:
+            busy.update(project=proj.name, action="sync")
+            steps: list[dict] = []
+            try:
+                plan = [
+                    ("fetch", runner.git_argv(proj.repo, "fetch", "--prune", "origin"), proj.repo),
+                    ("checkout", runner.git_argv(proj.repo, "checkout", "--detach", f"origin/{br}", "--"), proj.repo),
+                ]
+                if proj.xcodegen_dir is not None and (proj.xcodegen_dir / "project.yml").is_file():
+                    plan.append(("xcodegen", [runner.find_xcodegen(), "generate"], proj.xcodegen_dir))
+                plan.append(("log", runner.git_argv(proj.repo, "log", "--oneline", "-1"), proj.repo))
+                for label, argv, cwd in plan:
+                    code, out = await runner.run_capture(
+                        argv, timeout=timeout, cwd=cwd, extra_env=runner.GIT_ENV, merge_stderr=True
+                    )
+                    steps.append({"step": label, "exit_code": code, "output": safe(out[-2000:])})
+                    if code != 0:
+                        _audit("sync_repo", proj.name, "failed", started, branch=br, step=label, exit_code=code)
+                        return {"project": proj.name, "branch": br, "ok": False, "failed_step": label, "steps": steps}
+            except runner.RunnerError as e:
+                _audit("sync_repo", proj.name, "error", started, branch=br, reason=str(e))
+                raise ToolError(safe(str(e))) from None
+            finally:
+                busy.clear()
+        commit = steps[-1]["output"].strip()
+        _audit("sync_repo", proj.name, "ok", started, branch=br, commit=commit)
+        return {"project": proj.name, "branch": br, "ok": True, "commit": commit, "steps": steps}
+
+    @mcp.tool()
+    async def ios_run_in_simulator(udid: str | None = None, launch_args: list[str] | None = None) -> dict:
+        """Boot a simulator (default: the booted iPhone, else the newest iPhone), open Simulator.app, install the
+        last build_app result of LocalAIKeyboard and launch com.amitbd1508.localaikeyboard.
+
+        launch_args may contain only: -demo-preview, -demo-bangla, -demo-rewrite, -demo-text <text, max 80 chars>.
+        """
+        started = time.monotonic()
+        try:
+            proj = repo_project()
+            if not proj.bundle_id:
+                raise ValidationError(f"project {proj.name} has no bundle_id configured")
+            args = validate_launch_args(launch_args)
+            sim = await pick_udid(udid)
+            app = runner.find_built_app(runner.derived_data_path(settings.log_dir, proj))
+            if runner.app_bundle_id(app) != proj.bundle_id:
+                raise runner.RunnerError(f"built app {app.name} is not {proj.bundle_id}; rebuild with build_app")
+        except (ValidationError, runner.RunnerError, json.JSONDecodeError) as e:
+            _audit("ios_run_in_simulator", proj.name, "rejected", started, reason=str(e))
+            raise ToolError(safe(str(e))) from None
+        u = sim["udid"]
+        steps: list[dict] = []
+
+        async def step(label: str, argv: list[str], ok_codes=(0,), ok_text: str | None = None) -> bool:
+            code, out = await runner.run_capture(argv, timeout=timeout, merge_stderr=True)
+            ok = code in ok_codes or (ok_text is not None and ok_text in out)
+            steps.append({"step": label, "exit_code": code, "output": safe(out[-1500:])})
+            return ok
+
+        try:
+            if not await step("boot", [runner.XCRUN, "simctl", "boot", u], ok_text="current state: Booted"):
+                raise runner.RunnerError("boot failed")
+            await step("bootstatus", [runner.XCRUN, "simctl", "bootstatus", u, "-b"])
+            code, dev = await runner.run_capture(["/usr/bin/xcode-select", "-p"], timeout=30)
+            sim_app = Path(dev.strip()) / "Applications" / "Simulator.app"
+            if code == 0 and sim_app.is_dir():
+                await step("open Simulator.app",
+                           [runner.OPEN, "-a", str(sim_app), "--args", "-CurrentDeviceUDID", u])
+            else:
+                steps.append({"step": "open Simulator.app", "exit_code": None,
+                              "output": "skipped: Simulator.app not found in the selected Xcode (simulator runs headless)"})
+            if not await step("install", [runner.XCRUN, "simctl", "install", u, str(app)]):
+                raise runner.RunnerError("install failed")
+            if not await step("launch", [runner.XCRUN, "simctl", "launch", "--terminate-running-process",
+                                         u, proj.bundle_id, *args]):
+                raise runner.RunnerError("launch failed")
+        except runner.RunnerError as e:
+            _audit("ios_run_in_simulator", proj.name, "failed", started, udid=u, reason=str(e))
+            return {"project": proj.name, "ok": False, "error": str(e), "simulator": sim["name"], "udid": u,
+                    "steps": steps}
+        _audit("ios_run_in_simulator", proj.name, "ok", started, udid=u, launch_args=args)
+        return {"project": proj.name, "ok": True, "simulator": f"{sim['name']} ({sim['runtime']})", "udid": u,
+                "app": app.name, "bundle_id": proj.bundle_id, "launch_args": args, "steps": steps}
+
+    @mcp.tool()
+    async def ios_screenshot(udid: str | None = None) -> Image:
+        """PNG screenshot of a simulator (default: the booted iPhone)."""
+        started = time.monotonic()
+        try:
+            sim = await pick_udid(udid)
+            if sim["state"] != "Booted":
+                raise runner.RunnerError(f"simulator {sim['name']} is not booted; call ios_run_in_simulator first")
+        except (ValidationError, runner.RunnerError, json.JSONDecodeError) as e:
+            _audit("ios_screenshot", None, "rejected", started, reason=str(e))
+            raise ToolError(safe(str(e))) from None
+        tmpdir = Path(tempfile.mkdtemp(prefix="hermes-shot-"))
+        try:
+            out_png = tmpdir / "screen.png"
+            code, out = await runner.run_capture(
+                [runner.XCRUN, "simctl", "io", sim["udid"], "screenshot", "--type=png", str(out_png)],
+                timeout=120, merge_stderr=True,
+            )
+            if code != 0 or not out_png.is_file():
+                _audit("ios_screenshot", None, "failed", started, udid=sim["udid"], exit_code=code)
+                raise ToolError("screenshot failed: " + safe(out[-500:]))
+            data = out_png.read_bytes()
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+        _audit("ios_screenshot", None, "ok", started, udid=sim["udid"], bytes=len(data))
+        return Image(data=data, format="png")
+
+    # ------------------------------------------------------------ android tools (emulator only)
+
+    emulator_lock = asyncio.Lock()
+
+    def android_ctx():
+        proj = repo_project()
+        a = settings.android
+        if a is None:
+            raise ValidationError("android is not configured in config.json")
+        if not (a.sdk / "platform-tools" / "adb").is_file():
+            raise ValidationError(f"Android platform-tools not installed in {a.sdk}")
+        return proj, a
+
+    async def emulator_serials(a) -> list[str]:
+        code, out = await runner.run_capture([runner.adb(a.sdk), "devices"], timeout=60,
+                                             extra_env=runner.android_env(a.sdk, a.java_home))
+        if code != 0:
+            raise runner.RunnerError("adb devices failed")
+        return [s for s, state in runner.parse_adb_devices(out) if s.startswith("emulator-") and state == "device"]
+
+    async def target_serial(a) -> str:
+        serials = await emulator_serials(a)
+        if not serials:
+            raise runner.RunnerError("no running emulator; call android_emulator_start first")
+        return validate_emulator_serial(serials[0])
+
+    async def adb_run(a, serial: str, *args: str, t: float | None = None) -> tuple[int | None, str]:
+        validate_emulator_serial(serial)
+        return await runner.run_capture([runner.adb(a.sdk), "-s", serial, *args], timeout=t or timeout,
+                                        extra_env=runner.android_env(a.sdk, a.java_home, serial), merge_stderr=True)
+
+    def android_error(tool: str, started: float, e: Exception):
+        _audit(tool, None, "rejected", started, reason=str(e))
+        return ToolError(safe(str(e)))
+
+    @mcp.tool()
+    async def android_build(task: str) -> dict:
+        """Run ./gradlew <task> in ~/dev/local-ai-keyboard/android.
+
+        Allowed tasks: assembleDebug, testDebugUnitTest, lintDebug, connectedDebugAndroidTest (emulator only).
+        Returns exit code, the last 100 lines of output and the log path.
+        """
+        started = time.monotonic()
+        try:
+            proj, a = android_ctx()
+            t = validate_android_task(task)
+            adir = proj.android_dir
+            if adir is None:
+                raise ValidationError("android_dir is not configured")
+            gradlew = adir / "gradlew"
+            if not adir.is_dir():
+                raise ValidationError(f"android/ folder not found in {proj.repo} (not pushed yet?); run sync_repo after it lands")
+            if not gradlew.is_file() or gradlew.is_symlink():
+                raise ValidationError(f"{gradlew} not found (or is a symlink)")
+            serial = None
+            if t == "connectedDebugAndroidTest":
+                serial = await target_serial(a)
+        except (ValidationError, runner.RunnerError) as e:
+            raise android_error("android_build", started, e) from None
+        if build_lock.locked():
+            _audit("android_build", proj.name, "busy", started)
+            raise ToolError(f"busy: a {busy.get('action')} of {busy.get('project')} is already running; try later")
+        async with build_lock:
+            busy.update(project=proj.name, action=f"android {t}")
+            log_path = runner.new_log_path(settings.log_dir, proj.name, f"android-{t}")
+            try:
+                result = await runner.run_to_file(
+                    ["/bin/sh", str(gradlew), t, "--no-daemon", "--console=plain"] if not gradlew.stat().st_mode & 0o111
+                    else [str(gradlew), t, "--no-daemon", "--console=plain"],
+                    adir, log_path, timeout, extra_env=runner.android_env(a.sdk, a.java_home, serial),
+                )
+            finally:
+                busy.clear()
+        runner.prune_logs(settings.log_dir, proj.name)
+        ok = result.exit_code == 0 and not result.timed_out
+        _audit("android_build", proj.name, "timeout" if result.timed_out else ("ok" if ok else "failed"), started,
+               task=t, exit_code=result.exit_code, log=str(log_path))
+        return {"task": t, "ok": ok, "exit_code": result.exit_code, "timed_out": result.timed_out,
+                "duration_s": round(result.duration, 1), "last_lines": safe(runner.tail_file(log_path, 100)),
+                "log_path": str(log_path)}
+
+    @mcp.tool()
+    async def android_emulator_start() -> dict:
+        """Start the "lak_pixel" AVD headless (creating it once if missing) and wait until it has booted."""
+        started = time.monotonic()
+        try:
+            _, a = android_ctx()
+        except ValidationError as e:
+            raise android_error("android_emulator_start", started, e) from None
+        if emulator_lock.locked():
+            raise ToolError("busy: the emulator is already starting")
+        env = runner.android_env(a.sdk, a.java_home)
+        steps: list[dict] = []
+        async with emulator_lock:
+            try:
+                # Already running?
+                for s in await emulator_serials(a):
+                    code, out = await adb_run(a, s, "emu", "avd", "name", t=30)
+                    if out.splitlines() and out.splitlines()[0].strip() == a.avd:
+                        _audit("android_emulator_start", None, "ok", started, serial=s, already_running=True)
+                        return {"ok": True, "avd": a.avd, "serial": s, "already_running": True}
+                avd_dir = Path.home() / ".android" / "avd" / f"{a.avd}.avd"
+                if not avd_dir.is_dir():
+                    if not a.system_image:
+                        raise runner.RunnerError("AVD missing and android.system_image is not configured")
+                    avdmanager = a.sdk / "cmdline-tools" / "latest" / "bin" / "avdmanager"
+                    code, out = await runner.run_capture(
+                        [str(avdmanager), "create", "avd", "-n", a.avd, "-k", a.system_image, "-d", a.device],
+                        timeout=timeout, extra_env=env, merge_stderr=True)
+                    steps.append({"step": "create avd", "exit_code": code, "output": safe(out[-1500:])})
+                    if code != 0:
+                        raise runner.RunnerError("avdmanager create failed")
+                before = set(await emulator_serials(a))
+                log_dir = settings.log_dir / "emulator"
+                log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+                fd = os.open(log_dir / f"{a.avd}.log", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                try:
+                    proc = await asyncio.create_subprocess_exec(
+                        str(a.sdk / "emulator" / "emulator"), "-avd", a.avd, "-no-window", "-no-audio",
+                        "-no-boot-anim", "-no-snapshot-save",
+                        stdin=asyncio.subprocess.DEVNULL, stdout=fd, stderr=asyncio.subprocess.STDOUT,
+                        env={**runner.child_env(), **env}, start_new_session=True,  # survives server restarts
+                    )
+                finally:
+                    os.close(fd)
+                steps.append({"step": "start emulator", "pid": proc.pid, "log": str(log_dir / f"{a.avd}.log")})
+                deadline = time.monotonic() + timeout
+                serial = None
+                while time.monotonic() < deadline:
+                    if proc.returncode is not None:
+                        raise runner.RunnerError(f"emulator exited with {proc.returncode}; see {log_dir / (a.avd + '.log')}")
+                    new = [s for s in await emulator_serials(a) if s not in before]
+                    if new:
+                        serial = new[0]
+                        code, out = await adb_run(a, serial, "shell", "getprop", "sys.boot_completed", t=30)
+                        if out.strip() == "1":
+                            break
+                    await asyncio.sleep(3)
+                else:
+                    raise runner.RunnerError("emulator did not finish booting within the timeout")
+            except (runner.RunnerError, ValidationError) as e:
+                _audit("android_emulator_start", None, "failed", started, reason=str(e))
+                return {"ok": False, "avd": a.avd, "error": safe(str(e)), "steps": steps}
+        _audit("android_emulator_start", None, "ok", started, serial=serial)
+        return {"ok": True, "avd": a.avd, "serial": serial, "already_running": False,
+                "boot_seconds": round(time.monotonic() - started, 1), "steps": steps}
+
+    @mcp.tool()
+    async def android_install_launch(extras: list[str] | None = None) -> dict:
+        """adb install -r the debug APK on the emulator and launch com.amitbd1508.localaikeyboard.
+
+        extras may contain only: demo_preview=true, demo_bangla=true, demo_rewrite=true, demo_text=<max 80 chars>.
+        """
+        started = time.monotonic()
+        try:
+            proj, a = android_ctx()
+            if not proj.android_package or proj.android_dir is None:
+                raise ValidationError("android_package / android_dir not configured")
+            ex = validate_android_extras(extras)
+            apk = proj.android_dir / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
+            if not apk.is_file() or apk.is_symlink():
+                raise ValidationError(f"{apk} not found; run android_build(\"assembleDebug\") first")
+            serial = await target_serial(a)
+        except (ValidationError, runner.RunnerError) as e:
+            raise android_error("android_install_launch", started, e) from None
+        steps = []
+        code, out = await adb_run(a, serial, "install", "-r", str(apk))
+        steps.append({"step": "install", "exit_code": code, "output": safe(out[-1500:])})
+        if code == 0:
+            # `adb shell` hands a command line to the device's sh, so every word is quoted.
+            words = ["am", "start", "-W", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER",
+                     "-p", proj.android_package]
+            for flag, k, v in ex:
+                words += [flag, k, v]
+            code, out = await adb_run(a, serial, "shell", " ".join(shlex.quote(w) for w in words))
+            steps.append({"step": "launch", "exit_code": code, "output": safe(out[-1500:])})
+        ok = all(s["exit_code"] == 0 for s in steps) and "Error" not in steps[-1]["output"]
+        _audit("android_install_launch", proj.name, "ok" if ok else "failed", started, serial=serial, extras=ex)
+        return {"ok": ok, "serial": serial, "package": proj.android_package, "extras": [f"{k}={v}" for _, k, v in ex],
+                "steps": steps}
+
+    @mcp.tool()
+    async def android_enable_keyboard() -> dict:
+        """Enable and select the app's keyboard (com.amitbd1508.localaikeyboard/.LakImeService) on the emulator."""
+        started = time.monotonic()
+        try:
+            proj, a = android_ctx()
+            if not proj.android_package or not proj.android_ime:
+                raise ValidationError("android_package / android_ime not configured")
+            serial = await target_serial(a)
+        except (ValidationError, runner.RunnerError) as e:
+            raise android_error("android_enable_keyboard", started, e) from None
+        ime_id = f"{proj.android_package}/{proj.android_ime}"
+        steps = []
+        for verb in ("enable", "set"):
+            code, out = await adb_run(a, serial, "shell", "ime", verb, ime_id, t=60)
+            steps.append({"step": f"ime {verb}", "exit_code": code, "output": safe(out[-800:])})
+        ok = all(s["exit_code"] == 0 for s in steps) and not any("Unknown" in s["output"] or "Error" in s["output"] for s in steps)
+        _audit("android_enable_keyboard", proj.name, "ok" if ok else "failed", started, serial=serial)
+        return {"ok": ok, "serial": serial, "ime": ime_id, "steps": steps}
+
+    @mcp.tool()
+    async def android_screenshot() -> Image:
+        """PNG screenshot of the running Android emulator (adb exec-out screencap -p)."""
+        started = time.monotonic()
+        try:
+            _, a = android_ctx()
+            serial = await target_serial(a)
+            validate_emulator_serial(serial)
+            proc = await asyncio.create_subprocess_exec(
+                runner.adb(a.sdk), "-s", serial, "exec-out", "screencap", "-p",
+                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                env={**runner.child_env(), **runner.android_env(a.sdk, a.java_home, serial)}, start_new_session=True)
+            try:
+                data, _ = await asyncio.wait_for(proc.communicate(), timeout=120)
+            except asyncio.TimeoutError:
+                proc.kill(); await proc.wait()
+                raise runner.RunnerError("screencap timed out")
+            if proc.returncode != 0 or not data.startswith(b"\x89PNG"):
+                raise runner.RunnerError("screencap did not return a PNG")
+        except (ValidationError, runner.RunnerError) as e:
+            raise android_error("android_screenshot", started, e) from None
+        _audit("android_screenshot", None, "ok", started, serial=serial, bytes=len(data))
+        return Image(data=data, format="png")
 
     return mcp
 

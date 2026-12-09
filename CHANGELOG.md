@@ -8,6 +8,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Demo tools for one repo-backed project: `sync_repo(branch)` (git fetch + detached checkout +
+  xcodegen), `ios_run_in_simulator` (install and launch the last build with allow-listed `-demo-*`
+  args), `ios_screenshot` (PNG image content).
+- Android tools, emulator only: `android_build` (four allowed Gradle tasks), `android_emulator_start`
+  (headless `lak_pixel` AVD, created once), `android_install_launch` (allow-listed `demo_*` extras),
+  `android_enable_keyboard`, `android_screenshot`.
+- `config.json`: optional per-project `repo`, `xcodegen_dir`, `scheme`, `bundle_id`, `android_dir`,
+  `android_package`, `android_ime`, and a top-level `android` section (`sdk`, `java_home`, `avd`,
+  `device`, `system_image`).
+- `build_app` now uses a fixed per-project `-derivedDataPath` so the run tool can find the app.
+
 - Watchdog LaunchAgent (`scripts/watchdog.sh`, `com.me.hermes-mcp.watchdog`) that checks the server
   at 8:00, 14:00 and 20:00 and restarts it if it stops answering. `install.sh` writes it.
 - README: copy-paste prompts for installing the server with an AI agent (Claude Code, Hermes) and

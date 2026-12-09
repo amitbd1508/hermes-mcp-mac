@@ -28,10 +28,12 @@ its tests, and read the logs. It can't do anything else.
 
 ## Why it's safe to point an agent at
 
-The agent is treated as **untrusted**. It gets five tools and nothing more:
+The agent is treated as **untrusted**. It gets thirteen narrow tools (see [Tools](#tools)) and nothing more:
 
-- **No shell, ever.** `xcodebuild` and `xcrun simctl` run from fixed argument lists. Nothing the
-  agent sends is ever parsed by a shell.
+- **No shell, ever.** `xcodebuild`, `xcrun simctl`, `git`, `xcodegen`, `gradlew` and `adb` run from
+  fixed argument lists. Nothing the agent sends is ever parsed by a shell on the Mac.
+- **Emulators and simulators only.** Android tools refuse any adb target that isn't `emulator-NNNN`;
+  there are no device, signing, release or store-upload tools on either platform.
 - **Allow list only.** The agent picks a project by *name* from your `config.json`. It can't name a
   path, and scheme/configuration must match `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`, so no `-flags`, no
   `KEY=VALUE` build settings, no spaces.
@@ -166,8 +168,10 @@ Steps:
 6. Verify without printing the token. Load it with `set -a; source ~/.config/hermes-mcp/env; set +a`
    and use "$MCP_TOKEN" in the header (commands are in the README's "Test it with curl" section):
    - A POST to http://$BIND_ADDR:8765/mcp with no token returns 401.
-   - With the token, tools/list returns exactly five tools: list_projects, build_app, run_tests,
-     list_simulators, get_last_log.
+   - With the token, tools/list returns exactly these thirteen tools: list_projects, build_app,
+     run_tests, list_simulators, get_last_log, sync_repo, ios_run_in_simulator, ios_screenshot,
+     android_build, android_emulator_start, android_install_launch, android_enable_keyboard,
+     android_screenshot.
    - list_projects returns the names I chose.
 7. Finish with a short summary:
    - What you installed, and anything left for me to do.
@@ -240,7 +244,8 @@ Steps:
 4. Test it: call list_projects (should return my project names) and list_simulators (should return
    iOS simulators). Don't start a build unless I ask.
 5. Tell me what you configured and where, without showing the token. Remind me that the server only
-   builds projects in its allow list, only for the iOS Simulator, one build at a time.
+   builds projects in its allow list, only for the iOS Simulator or Android emulator, one build at a
+   time.
 ````
 
 ## Connect a client
@@ -337,6 +342,33 @@ Allow only your agent's machine to reach port 8765:
 starts. Only one `build_app` or `run_tests` runs at a time; a second call gets a `busy` error
 immediately rather than queueing. Builds are killed after 20 minutes by default.
 
+### Demo tools (repo sync, iOS Simulator, Android emulator)
+
+These work only on the one project in `config.json` that has a `repo` (for example `LocalAIKeyboard`).
+They share the one-at-a-time lock with builds and tests (except the screenshot and launch tools), and
+every command they run times out after `build_timeout_seconds`.
+
+| Tool | Arguments | What it does |
+|---|---|---|
+| `sync_repo` | `branch` (must match `^[A-Za-z0-9._/-]+$`, no leading `-`, no `..`) | `git fetch`, `git checkout --detach origin/<branch>`, then `xcodegen` in `ios/` if `ios/project.yml` exists. Returns `commit` (`git log --oneline -1`). Never pushes, resets or deletes; git refuses the checkout if it would overwrite local changes. |
+| `ios_run_in_simulator` | `udid` (optional), `launch_args` (optional) | Boots the simulator (default: booted iPhone, else newest iPhone), opens Simulator.app if Xcode has it, installs the `.app` from the last `build_app`, launches the fixed `bundle_id`. `launch_args`: only `-demo-preview`, `-demo-bangla`, `-demo-rewrite`, `-demo-text <1-80 chars>`. |
+| `ios_screenshot` | `udid` (optional) | PNG of the simulator as MCP image content. |
+| `android_build` | `task`: `assembleDebug`, `testDebugUnitTest`, `lintDebug` or `connectedDebugAndroidTest` | `./gradlew <task>` in `android/`. Returns `exit_code`, `last_lines` (100), `log_path`. Connected tests are pinned to the emulator via `ANDROID_SERIAL`. |
+| `android_emulator_start` | none | Starts the `lak_pixel` AVD headless (creates it once from the configured Pixel 7 / Google APIs arm64 image if missing) and waits for boot. The emulator keeps running across server restarts. |
+| `android_install_launch` | `extras` (optional) | `adb install -r` of `android/app/build/outputs/apk/debug/app-debug.apk`, then launches the fixed `android_package`. `extras`: only `demo_preview=true`, `demo_bangla=true`, `demo_rewrite=true`, `demo_text=<1-80 chars>`. |
+| `android_enable_keyboard` | none | `ime enable` + `ime set` for `<android_package>/<android_ime>`. Emulator only. |
+| `android_screenshot` | none | PNG of the emulator (`adb exec-out screencap -p`) as MCP image content. |
+
+Typical agent flows:
+
+- iOS: `sync_repo` → `build_app` → `ios_run_in_simulator` → `ios_screenshot`
+- Android: `sync_repo` → `android_build("assembleDebug")` → `android_emulator_start` →
+  `android_install_launch` → `android_enable_keyboard` → `android_screenshot`
+
+If `android/` isn't in the repo yet, `android_build` returns a clear "android/ folder not found" error.
+Images are returned as MCP `image` content (base64 PNG), so a remote agent such as Hermes on a
+Raspberry Pi can view or forward them without any file access on the Mac.
+
 ## Configuration
 
 ### `config.json` (the allow list)
@@ -358,6 +390,39 @@ immediately rather than queueing. Builds are killed after 20 minutes by default.
 - `test_simulator` is optional. Without it, tests run on a booted iPhone simulator, or else the iPhone
   with the newest iOS runtime. `list_simulators` shows the names.
 - The server reads `config.json` only at startup. Restart it after editing (see below).
+
+#### Demo project and Android settings (optional)
+
+```json
+{
+  "projects": {
+    "LocalAIKeyboard": {
+      "path": "/Users/you/dev/local-ai-keyboard/ios",
+      "container": "LocalAIKeyboard.xcodeproj",
+      "scheme": "LocalAIKeyboard",
+      "bundle_id": "com.amitbd1508.localaikeyboard",
+      "repo": "/Users/you/dev/local-ai-keyboard",
+      "xcodegen_dir": "ios",
+      "android_dir": "android",
+      "android_package": "com.amitbd1508.localaikeyboard",
+      "android_ime": ".LakImeService"
+    }
+  },
+  "android": {
+    "sdk": "/opt/homebrew/share/android-commandlinetools",
+    "java_home": "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home",
+    "avd": "lak_pixel",
+    "device": "pixel_7",
+    "system_image": "system-images;android-37.0;google_apis;arm64-v8a"
+  }
+}
+```
+
+- `repo` must be a git checkout that contains `path`. `xcodegen_dir` and `android_dir` are plain
+  folder names inside it. Exactly one project may have a `repo`.
+- `bundle_id` / `android_package` are the only apps the demo tools will install or launch.
+- `android.sdk` and `android.java_home` become `ANDROID_HOME` and `JAVA_HOME` for Android commands
+  only; the LaunchAgent and env file are unchanged.
 
 ### `~/.config/hermes-mcp/env` (secrets, mode 600)
 
@@ -449,7 +514,10 @@ minutes; `launchctl kickstart -k` clears the lockout.
 | Watchdog log | `~/Library/Logs/hermes-mcp/watchdog.log` |
 | Audit log (one JSON line per call: tool, project, time, result) | `~/Library/Logs/hermes-mcp/audit.log` |
 | Server log | `~/Library/Logs/hermes-mcp/server.log`, `launchd.out.log`, `launchd.err.log` |
-| Build/test logs (newest 30 per project kept) | `~/Library/Logs/hermes-mcp/builds/<project>/<timestamp>-build.log` |
+| Build/test logs (newest 30 per project kept) | `~/Library/Logs/hermes-mcp/builds/<project>/<timestamp>-build.log` (Android: `-android-<task>.log`) |
+| iOS DerivedData used by `build_app` / `ios_run_in_simulator` | `~/Library/Logs/hermes-mcp/derived/<project>/` |
+| Android emulator log | `~/Library/Logs/hermes-mcp/emulator/lak_pixel.log` |
+| Android Virtual Device | `~/.android/avd/lak_pixel.avd/` |
 
 The token is never written to any log. uvicorn's access log records method, path and status only.
 
@@ -469,6 +537,20 @@ xcodebuild -runFirstLaunch
 
 Install at least one iOS Simulator runtime (Xcode → Settings → Components). For Python,
 `brew install python@3.12` (3.12 and 3.13 are the versions CI tests and `install.sh` looks for).
+
+For the Android tools (optional), no sudo is needed:
+
+```bash
+brew install openjdk@17 xcodegen
+brew install --cask android-commandlinetools
+export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
+export ANDROID_HOME=/opt/homebrew/share/android-commandlinetools
+yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses   # read them first
+"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" platform-tools emulator \
+  "system-images;android-37.0;google_apis;arm64-v8a"
+```
+
+Then add the `android` section to `config.json` (see Configuration) and restart the server.
 
 For your Tailscale IP, run `tailscale ip -4`. If `tailscale` isn't on your PATH, use the CLI inside
 the app: `/Applications/Tailscale.app/Contents/MacOS/Tailscale ip -4`.

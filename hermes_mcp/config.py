@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import re
 import stat
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,6 +22,9 @@ TAILSCALE_V6 = ipaddress.ip_network("fd7a:115c:a1e0::/48")
 XCODE_CONTAINER_SUFFIXES = (".xcworkspace", ".xcodeproj")
 
 
+BUNDLE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+")
+
+
 class ConfigError(Exception):
     pass
 
@@ -30,10 +34,28 @@ class Project:
     name: str
     path: Path  # resolved absolute directory
     container: Path  # the .xcworkspace or .xcodeproj inside `path`
+    # Optional, needed only by sync_repo / run_in_simulator:
+    repo: Path | None = None  # git checkout that contains `path`
+    xcodegen_dir: Path | None = None  # directory (inside repo) where `xcodegen` runs
+    bundle_id: str | None = None  # the only bundle id ios_run_in_simulator may install/launch
+    scheme: str | None = None
+    android_dir: Path | None = None  # folder (inside repo) holding gradlew
+    android_package: str | None = None  # the only package adb may install/launch
+    android_ime: str | None = None  # IME service, e.g. ".LakImeService"
+
 
     @property
     def is_workspace(self) -> bool:
         return self.container.suffix == ".xcworkspace"
+
+
+@dataclass(frozen=True)
+class AndroidSettings:
+    sdk: Path
+    java_home: Path
+    avd: str = "lak_pixel"
+    device: str = "pixel_7"
+    system_image: str = ""
 
 
 @dataclass(frozen=True)
@@ -46,6 +68,7 @@ class Settings:
     build_timeout: int = DEFAULT_TIMEOUT
     test_simulator: str | None = None
     log_dir: Path = Path.home() / "Library" / "Logs" / "hermes-mcp"
+    android: AndroidSettings | None = None
 
 
 # ---------------------------------------------------------------- env file
@@ -149,11 +172,17 @@ def parse_projects(raw: object, *, check_fs: bool = True) -> dict[str, Project]:
             raise ConfigError(f"config.json: invalid project name {name!r} (letters, digits, - and _ only)")
         container_name = None
         if isinstance(value, dict):
-            unknown = set(value) - {"path", "container"}
+            unknown = set(value) - {"path", "container", "repo", "xcodegen_dir", "bundle_id", "scheme",
+                                    "android_dir", "android_package", "android_ime"}
             if unknown:
                 raise ConfigError(f"config.json: project {name}: unknown keys {sorted(unknown)}")
             container_name = value.get("container")
+            extra = {k: value.get(k) for k in ("repo", "xcodegen_dir", "bundle_id", "scheme",
+                                               "android_dir", "android_package", "android_ime")}
             value = value.get("path")
+        else:
+            extra = dict.fromkeys(("repo", "xcodegen_dir", "bundle_id", "scheme",
+                                   "android_dir", "android_package", "android_ime"))
         if not isinstance(value, str) or not value:
             raise ConfigError(f"config.json: project {name}: path must be a string")
         raw_path = Path(value).expanduser()
@@ -168,8 +197,64 @@ def parse_projects(raw: object, *, check_fs: bool = True) -> dict[str, Project]:
             container = _find_container(path, container_name)
         else:
             container = path / (container_name or f"{name}.xcodeproj")
-        projects[name] = Project(name=name, path=path, container=container)
+        repo = xcodegen_dir = None
+        if extra["repo"] is not None:
+            if not isinstance(extra["repo"], str) or not Path(extra["repo"]).expanduser().is_absolute():
+                raise ConfigError(f"config.json: project {name}: repo must be an absolute path")
+            repo = Path(extra["repo"]).expanduser()
+            repo = repo.resolve() if check_fs else repo
+            if check_fs:
+                if not (repo / ".git").exists():
+                    raise ConfigError(f"config.json: project {name}: repo is not a git checkout: {repo}")
+                if repo == home or repo in home.parents:
+                    raise ConfigError(f"config.json: project {name}: refusing overly broad repo {repo}")
+            if path != repo and repo not in path.parents:
+                raise ConfigError(f"config.json: project {name}: path must be inside repo")
+        xd = extra["xcodegen_dir"]
+        if xd is not None:
+            if repo is None or not isinstance(xd, str) or not IDENT_RE.fullmatch(xd):
+                raise ConfigError(f"config.json: project {name}: xcodegen_dir must be a plain folder name and needs repo")
+            xcodegen_dir = repo / xd
+        bid = extra["bundle_id"]
+        if bid is not None and (not isinstance(bid, str) or not BUNDLE_ID_RE.fullmatch(bid)):
+            raise ConfigError(f"config.json: project {name}: invalid bundle_id")
+        sch = extra["scheme"]
+        if sch is not None and (not isinstance(sch, str) or not IDENT_RE.fullmatch(sch)):
+            raise ConfigError(f"config.json: project {name}: invalid scheme")
+        ad = extra["android_dir"]
+        if ad is not None and (repo is None or not isinstance(ad, str) or not IDENT_RE.fullmatch(ad)):
+            raise ConfigError(f"config.json: project {name}: android_dir must be a plain folder name and needs repo")
+        apkg = extra["android_package"]
+        if apkg is not None and (not isinstance(apkg, str) or not BUNDLE_ID_RE.fullmatch(apkg)):
+            raise ConfigError(f"config.json: project {name}: invalid android_package")
+        ime = extra["android_ime"]
+        if ime is not None and (not isinstance(ime, str) or not re.fullmatch(r"\.?[A-Za-z_][A-Za-z0-9_.]{0,127}", ime)):
+            raise ConfigError(f"config.json: project {name}: invalid android_ime")
+        projects[name] = Project(name=name, path=path, container=container, repo=repo,
+                                 xcodegen_dir=xcodegen_dir, bundle_id=bid, scheme=sch,
+                                 android_dir=(repo / ad) if ad else None, android_package=apkg, android_ime=ime)
     return projects
+
+
+def parse_android(raw: object) -> AndroidSettings | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or set(raw) - {"sdk", "java_home", "avd", "device", "system_image"}:
+        raise ConfigError("config.json: android must be an object with sdk, java_home, avd, device, system_image")
+    for k in ("sdk", "java_home"):
+        if not isinstance(raw.get(k), str) or not Path(raw[k]).is_absolute():
+            raise ConfigError(f"config.json: android.{k} must be an absolute path")
+    avd = raw.get("avd", "lak_pixel")
+    device = raw.get("device", "pixel_7")
+    image = raw.get("system_image", "")
+    if not isinstance(avd, str) or not IDENT_RE.fullmatch(avd):
+        raise ConfigError("config.json: android.avd must be a plain name")
+    if not isinstance(device, str) or not IDENT_RE.fullmatch(device):
+        raise ConfigError("config.json: android.device must be a plain name")
+    if not isinstance(image, str) or (image and not re.fullmatch(r"system-images;android-[0-9.]+;[a-z_]+;arm64-v8a", image)):
+        raise ConfigError("config.json: android.system_image must look like system-images;android-NN;google_apis;arm64-v8a")
+    return AndroidSettings(sdk=Path(raw["sdk"]), java_home=Path(raw["java_home"]), avd=avd, device=device,
+                           system_image=image)
 
 
 def load_config_file(path: Path, *, check_fs: bool = True) -> dict:
@@ -181,7 +266,7 @@ def load_config_file(path: Path, *, check_fs: bool = True) -> dict:
         raise ConfigError(f"config file is not valid JSON: {path}: {e}") from e
     if not isinstance(data, dict):
         raise ConfigError("config.json must be a JSON object")
-    unknown = set(data) - {"projects", "build_timeout_seconds", "test_simulator"}
+    unknown = set(data) - {"projects", "build_timeout_seconds", "test_simulator", "android"}
     if unknown:
         raise ConfigError(f"config.json: unknown keys {sorted(unknown)}")
     timeout = data.get("build_timeout_seconds", DEFAULT_TIMEOUT)
@@ -193,6 +278,7 @@ def load_config_file(path: Path, *, check_fs: bool = True) -> dict:
     )):
         raise ConfigError("config.json: test_simulator must be a simulator name such as \"iPhone 16\"")
     return {
+        "android": parse_android(data.get("android")),
         "projects": parse_projects(data.get("projects"), check_fs=check_fs),
         "build_timeout": timeout,
         "test_simulator": sim,
@@ -220,4 +306,5 @@ def load_settings(env: dict[str, str], config_path: Path) -> Settings:
         build_timeout=cfg["build_timeout"],
         test_simulator=cfg["test_simulator"],
         log_dir=log_dir,
+        android=cfg["android"],
     )
