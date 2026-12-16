@@ -1,6 +1,6 @@
 [project]
 name = "hermes-mcp-mac"
-version = "1.0.0"
+version = "1.1.0"
 description = "A small, locked-down MCP server that lets a remote AI agent build and test iOS apps on the Simulator over Tailscale."
 readme = "README.md"
 license = "MIT"

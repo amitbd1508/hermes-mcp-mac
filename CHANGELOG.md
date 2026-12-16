@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-16
+
+### Security
+
+- New `ALLOWED_CLIENTS` setting (env file): a comma-separated list of peer IPs or CIDR networks that
+  may talk to the server. It is checked before the token and the failed-attempt limiter, so another
+  device on the tailnet can no longer make 30 bad attempts and lock the real agent out for 15
+  minutes. The server logs a warning at startup when it isn't set. `install.sh` and `env.example`
+  now mention it.
+- `sync_repo` and `ios_run_in_simulator` crashed in their error path when no repo-backed project was
+  configured, so those rejected calls never reached the audit log. They now fail cleanly and are
+  audited. `ios_run_in_simulator` errors also go through redaction now.
+- SECURITY.md: documents that `sync_repo` lets the caller choose any branch on `origin`, and that
+  `xcodegen` runs that branch's `project.yml` hooks, so push access to the repo is code execution on
+  the Mac.
+
 ### Added
 
 - Demo tools for one repo-backed project: `sync_repo(branch)` (git fetch + detached checkout +
@@ -52,3 +68,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Redaction of secret-looking output.
 - JSON-lines audit log and per-project build logs in `~/Library/Logs/hermes-mcp/`.
 - launchd LaunchAgent template, `scripts/install.sh`, test suite, and CI on macOS.
+
+[Unreleased]: https://github.com/amitbd1508/hermes-mcp-mac/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/amitbd1508/hermes-mcp-mac/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/amitbd1508/hermes-mcp-mac/commits/v1.0.0

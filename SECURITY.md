@@ -65,6 +65,7 @@ is assumed to be under your control.
 | Caller produces a signed or device build | Builds always use `-sdk iphonesimulator` with `CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=`. There is no archive, export, install or device tool. |
 | Caller exhausts the Mac (fork bombs of builds, endless builds) | One build or test at a time (a second call gets `busy`, it isn't queued). Builds are killed after the timeout (20 minutes by default), whole process group included. Request bodies are capped at 256 KiB. |
 | Token is guessed or brute-forced | 256-bit random token (minimum 32 characters enforced), constant-time comparison. 5 failures from one IP in 5 minutes locks that IP for 15 minutes; 30 failures from all IPs locks everyone out for 15 minutes. |
+| Another tailnet device locks the agent out (abusing the global lockout) | `ALLOWED_CLIENTS` (env file) is checked before the token and the limiter: peers outside it get `403` and never count as failures. The server warns at startup when it isn't set. |
 | Token leaks to build scripts or child processes | `MCP_TOKEN` is removed from the server's own environment at startup, and children get a minimal environment (`PATH`, `HOME`, `LANG`, `USER`, `LOGNAME`, `TMPDIR`, `DEVELOPER_DIR` only). |
 | Token leaks through logs or responses | Headers are never logged (uvicorn access log has method, path and status only). All tool output passes through redaction, which also scrubs the live token value. |
 | Other secrets leak through build output | Redaction of PEM blocks, Bearer/Basic credentials, `password=`/`token=`/`secret=` pairs, URL credentials, JWTs, common cloud and SaaS key formats, and long hex strings. `-hideShellScriptEnvironment` keeps build-phase environment dumps out of the logs. |
@@ -81,9 +82,14 @@ Be honest with yourself about these before you turn it on:
 
 - **Your projects' own build scripts run.** `xcodebuild` executes Run Script phases, package plugins
   you have trusted, and macros, with your user's permissions. The caller can't change your project
-  files through this server, but if a project's code comes from someone you don't trust, a build *is*
+  files directly through this server (but see `sync_repo` below), and if a project's code comes from someone you don't trust, a build *is*
   code execution. Only allow-list projects you trust, and consider the
   [separate macOS user](README.md#optional-run-it-as-a-separate-limited-macos-user) setup.
+- **`sync_repo` can check out any branch on `origin`.** The caller can't write files, but it can pick
+  which pushed branch gets built, and `xcodegen generate` runs right after checkout, including any
+  `preGenCommand` / `postGenCommand` in that branch's `project.yml`. So anyone who can push a branch to
+  the configured repo's `origin` can run code on the Mac through `sync_repo` + `build_app` /
+  `android_build`. Keep push access to that repo to people you trust, and protect it like the Mac.
 - **Anyone with the token can build and test.** Treat the token like a password on the client side
   too. A prompt-injected agent with the token can still start builds (within the limits above) and
   read redacted build logs.
@@ -92,7 +98,8 @@ Be honest with yourself about these before you turn it on:
 - **No encryption of its own.** The server speaks plain HTTP and relies on Tailscale's WireGuard
   tunnel for confidentiality. Don't bind it to anything else (it won't let you, except loopback).
 - **Tailnet access control is up to you.** Without an ACL, every device on your tailnet can reach
-  the port and try tokens. Add an ACL that allows only your agent's machine.
+  the port. Add an ACL that allows only your agent's machine, and set `ALLOWED_CLIENTS` so the Mac
+  enforces the same rule itself.
 - **Builds can still be expensive.** One build at a time and a timeout limit the damage, but a
   caller can keep the Mac busy building in a loop.
 - **A compromised Mac account, Xcode install, or Tailscale client** is out of scope: those sit on the

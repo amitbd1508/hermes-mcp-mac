@@ -19,6 +19,7 @@ its tests, and read the logs. It can't do anything else.
 
 ```
  Your agent (Pi, laptop, …)  ──Tailscale (WireGuard)──▶  Mac  100.x.y.z:8765/mcp
+                                                          │  0. Client IP allowlist (ALLOWED_CLIENTS)
                                                           │  1. Bearer token check + lockout
                                                           │  2. Host header check
                                                           │  3. Allow list + strict input validation
@@ -41,6 +42,8 @@ The agent is treated as **untrusted**. It gets thirteen narrow tools (see [Tools
   keychain access.
 - **Private network only.** The server refuses to start unless it is bound to a Tailscale (or
   loopback) address, and every request needs a 256-bit bearer token. Wrong tokens trigger a lockout.
+  Set `ALLOWED_CLIENTS` to your agent's IP and every other device is refused before it can try a
+  token, so it can't trip the lockout and shut your agent out either.
 - **Secrets stay out of output.** Build logs are redacted before the agent sees them, the token never
   reaches child processes or logs, and every call is written to an audit log.
 
@@ -322,7 +325,8 @@ Tailscale's encrypted WireGuard tunnel.
 
 ### Lock it down with a Tailscale ACL (recommended)
 
-Allow only your agent's machine to reach port 8765:
+Allow only your agent's machine to reach port 8765 (and set `ALLOWED_CLIENTS` in the env file as a
+second layer on the Mac itself):
 
 ```json
 { "action": "accept", "src": ["tag:hermes-pi"], "dst": ["tag:mac-builder:8765"] }
@@ -429,9 +433,15 @@ Raspberry Pi can view or forward them without any file access on the Mac.
 ```bash
 BIND_ADDR=100.101.102.103        # tailscale ip -4
 MCP_TOKEN=<64 hex characters>    # openssl rand -hex 32
+ALLOWED_CLIENTS=100.90.80.70    # recommended: your agent's Tailscale IP (comma-separated IPs/CIDRs)
 # ALLOWED_HOSTS=my-mac.tail1234.ts.net   # optional: accept your MagicDNS name too
 # PORT=8765                              # optional
 ```
+
+`ALLOWED_CLIENTS` is checked before the token. Any other peer gets `403` and doesn't count toward the
+lockout, so a stray or hostile device on your tailnet can't lock your agent out. Without it, any
+device that can reach the port can make 30 bad attempts and lock **everyone** out for 15 minutes; the
+server logs a warning at startup when it isn't set.
 
 `install.sh` writes this for you. The server refuses to start if the file is a symlink, isn't owned by
 you, or is readable by anyone else. To create it by hand, copy [`env.example`](env.example), then
@@ -501,7 +511,8 @@ curl -s --max-time 1500 -X POST "http://$BIND_ADDR:8765/mcp" -H "Authorization: 
 
 Responses arrive as Server-Sent Events (`event: message` / `data: {...}`). The server is stateless,
 so no `initialize` or session ID is needed between calls. Five wrong tokens lock your IP out for 15
-minutes; `launchctl kickstart -k` clears the lockout.
+minutes; `launchctl kickstart -k` clears the lockout. If you set `ALLOWED_CLIENTS`, run curl from an
+allowed machine, or you'll get `403`.
 
 ## Files and logs
 
