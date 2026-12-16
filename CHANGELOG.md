@@ -18,9 +18,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `sync_repo` and `ios_run_in_simulator` crashed in their error path when no repo-backed project was
   configured, so those rejected calls never reached the audit log. They now fail cleanly and are
   audited. `ios_run_in_simulator` errors also go through redaction now.
-- SECURITY.md: documents that `sync_repo` lets the caller choose any branch on `origin`, and that
-  `xcodegen` runs that branch's `project.yml` hooks, so push access to the repo is code execution on
-  the Mac.
+- SECURITY.md: documents that `sync_repo` lets the caller choose any branch on `origin` to build,
+  and that `xcodegen` runs that branch's `project.yml` hooks during the sync, so push access to the
+  repo is code execution on the Mac.
 
 ### Added
 

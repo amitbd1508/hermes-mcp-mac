@@ -81,15 +81,16 @@ is assumed to be under your control.
 Be honest with yourself about these before you turn it on:
 
 - **Your projects' own build scripts run.** `xcodebuild` executes Run Script phases, package plugins
-  you have trusted, and macros, with your user's permissions. The caller can't change your project
-  files directly through this server (but see `sync_repo` below), and if a project's code comes from someone you don't trust, a build *is*
-  code execution. Only allow-list projects you trust, and consider the
+  you have trusted, and macros, with your user's permissions, and Gradle runs the Android build
+  scripts the same way. If a project's code comes from someone you don't trust, a build *is* code
+  execution. Only allow-list projects you trust, and consider the
   [separate macOS user](README.md#optional-run-it-as-a-separate-limited-macos-user) setup.
-- **`sync_repo` can check out any branch on `origin`.** The caller can't write files, but it can pick
-  which pushed branch gets built, and `xcodegen generate` runs right after checkout, including any
-  `preGenCommand` / `postGenCommand` in that branch's `project.yml`. So anyone who can push a branch to
-  the configured repo's `origin` can run code on the Mac through `sync_repo` + `build_app` /
-  `android_build`. Keep push access to that repo to people you trust, and protect it like the Mac.
+- **`sync_repo` lets the caller pick which code gets built.** The caller can't edit files, but it can
+  check out *any* branch on `origin` and then build it, and `xcodegen generate` runs right after the
+  checkout, including any `preGenCommand` / `postGenCommand` in that branch's `project.yml`. So
+  everyone who can push a branch to that remote can get their code run on this Mac. Point `repo` only
+  at a remote where you trust every person with push access, or leave `repo` out of `config.json` to
+  turn `sync_repo` off.
 - **Anyone with the token can build and test.** Treat the token like a password on the client side
   too. A prompt-injected agent with the token can still start builds (within the limits above) and
   read redacted build logs.
