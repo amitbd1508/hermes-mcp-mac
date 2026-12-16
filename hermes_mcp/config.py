@@ -64,6 +64,8 @@ class Settings:
     token: str
     port: int = DEFAULT_PORT
     allowed_hosts: tuple[str, ...] = ()
+    # Peer IP networks allowed to talk to the server at all. Empty = any peer that can reach the port.
+    allowed_clients: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = ()
     projects: dict[str, Project] = field(default_factory=dict)
     build_timeout: int = DEFAULT_TIMEOUT
     test_simulator: str | None = None
@@ -135,6 +137,23 @@ def validate_token(value: str | None) -> str:
     if any(c.isspace() for c in value) or not value.isascii():
         raise ConfigError("MCP_TOKEN must be printable ASCII without whitespace")
     return value
+
+
+def parse_allowed_clients(value: str | None) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    """ALLOWED_CLIENTS: comma-separated IPs or CIDR networks, e.g. "100.101.102.103" or "100.64.0.0/24"."""
+    nets = []
+    for item in (value or "").split(","):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            net = ipaddress.ip_network(item, strict=False)
+        except ValueError as e:
+            raise ConfigError(f"ALLOWED_CLIENTS entry is not an IP address or CIDR network: {item!r}") from e
+        if net.prefixlen == 0:
+            raise ConfigError(f"ALLOWED_CLIENTS entry {item!r} allows every address; list your agent's IP instead")
+        nets.append(net)
+    return tuple(nets)
 
 
 # ---------------------------------------------------------------- projects
@@ -295,6 +314,7 @@ def load_settings(env: dict[str, str], config_path: Path) -> Settings:
     for h in extra_hosts:
         if not all(c.isalnum() or c in ".-:[]" for c in h):
             raise ConfigError(f"ALLOWED_HOSTS entry is not a host name: {h!r}")
+    allowed_clients = parse_allowed_clients(env.get("ALLOWED_CLIENTS"))
     cfg = load_config_file(config_path)
     log_dir = Path(env.get("HERMES_MCP_LOG_DIR") or (Path.home() / "Library" / "Logs" / "hermes-mcp")).expanduser()
     return Settings(
@@ -302,6 +322,7 @@ def load_settings(env: dict[str, str], config_path: Path) -> Settings:
         token=token,
         port=int(port_text),
         allowed_hosts=extra_hosts,
+        allowed_clients=allowed_clients,
         projects=cfg["projects"],
         build_timeout=cfg["build_timeout"],
         test_simulator=cfg["test_simulator"],

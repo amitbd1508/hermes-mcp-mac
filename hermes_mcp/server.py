@@ -252,11 +252,12 @@ def create_server(settings: Settings) -> MCPServer:
         Returns the checked-out commit (`git log --oneline -1`).
         """
         started = time.monotonic()
+        proj = None
         try:
             proj = repo_project()
             br = validate_branch(branch)
         except ValidationError as e:
-            _audit("sync_repo", proj.name, "rejected", started, reason=str(e))
+            _audit("sync_repo", proj.name if proj else None, "rejected", started, reason=str(e))
             raise ToolError(str(e)) from None
         if build_lock.locked():
             _audit("sync_repo", proj.name, "busy", started)
@@ -297,6 +298,7 @@ def create_server(settings: Settings) -> MCPServer:
         launch_args may contain only: -demo-preview, -demo-bangla, -demo-rewrite, -demo-text <text, max 80 chars>.
         """
         started = time.monotonic()
+        proj = None
         try:
             proj = repo_project()
             if not proj.bundle_id:
@@ -307,7 +309,7 @@ def create_server(settings: Settings) -> MCPServer:
             if runner.app_bundle_id(app) != proj.bundle_id:
                 raise runner.RunnerError(f"built app {app.name} is not {proj.bundle_id}; rebuild with build_app")
         except (ValidationError, runner.RunnerError, json.JSONDecodeError) as e:
-            _audit("ios_run_in_simulator", proj.name, "rejected", started, reason=str(e))
+            _audit("ios_run_in_simulator", proj.name if proj else None, "rejected", started, reason=str(e))
             raise ToolError(safe(str(e))) from None
         u = sim["udid"]
         steps: list[dict] = []
@@ -342,7 +344,7 @@ def create_server(settings: Settings) -> MCPServer:
                 raise runner.RunnerError("launch failed")
         except runner.RunnerError as e:
             _audit("ios_run_in_simulator", proj.name, "failed", started, udid=u, reason=str(e))
-            return {"project": proj.name, "ok": False, "error": str(e), "simulator": sim["name"], "udid": u,
+            return {"project": proj.name, "ok": False, "error": safe(str(e)), "simulator": sim["name"], "udid": u,
                     "steps": steps}
         _audit("ios_run_in_simulator", proj.name, "ok", started, udid=u, launch_args=args)
         return {"project": proj.name, "ok": True, "simulator": f"{sim['name']} ({sim['runtime']})", "udid": u,
@@ -620,7 +622,7 @@ def create_app(settings: Settings, limiter: FailureLimiter | None = None):
             allowed_origins=[],  # no browsers
         ),
     )
-    return BearerAuthMiddleware(app, settings.token, limiter)
+    return BearerAuthMiddleware(app, settings.token, limiter, allowed_clients=settings.allowed_clients)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -651,6 +653,11 @@ def main(argv: list[str] | None = None) -> int:
     logging.getLogger("hermes_mcp").info(
         "starting on %s:%s, projects=%s", settings.bind_addr, settings.port, sorted(settings.projects)
     )
+    if not settings.allowed_clients:
+        logging.getLogger("hermes_mcp").warning(
+            "ALLOWED_CLIENTS is not set: any device that can reach this port can try tokens and trigger the "
+            "global lockout. Set ALLOWED_CLIENTS to your agent's Tailscale IP in the env file."
+        )
 
     import uvicorn
 

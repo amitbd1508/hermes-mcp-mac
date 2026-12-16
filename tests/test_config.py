@@ -184,3 +184,20 @@ def test_load_settings(config_file):
         load_settings({"BIND_ADDR": "100.64.1.2", "MCP_TOKEN": TOKEN, "PORT": "80"}, config_file)
     with pytest.raises(ConfigError):
         load_settings({"BIND_ADDR": "100.64.1.2", "MCP_TOKEN": TOKEN, "ALLOWED_HOSTS": "evil/host"}, config_file)
+
+
+def test_allowed_clients(config_file):
+    import ipaddress
+
+    s = load_settings({"BIND_ADDR": "100.64.1.2", "MCP_TOKEN": TOKEN,
+                       "ALLOWED_CLIENTS": "100.101.102.103, fd7a:115c:a1e0::5, 100.64.0.0/24"}, config_file)
+    assert s.allowed_clients == (ipaddress.ip_network("100.101.102.103/32"),
+                                 ipaddress.ip_network("fd7a:115c:a1e0::5/128"),
+                                 ipaddress.ip_network("100.64.0.0/24"))
+    assert load_settings({"BIND_ADDR": "100.64.1.2", "MCP_TOKEN": TOKEN}, config_file).allowed_clients == ()
+
+
+@pytest.mark.parametrize("value", ["not-an-ip", "100.64.0.1/33", "0.0.0.0/0", "::/0", "100.64.0.1;rm"])
+def test_allowed_clients_rejects_bad_values(config_file, value):
+    with pytest.raises(ConfigError):
+        load_settings({"BIND_ADDR": "100.64.1.2", "MCP_TOKEN": TOKEN, "ALLOWED_CLIENTS": value}, config_file)

@@ -95,3 +95,30 @@ def test_failures_outside_window_are_forgotten():
     for _ in range(2):
         c.get("/mcp")
     assert c.get("/mcp", headers={"Authorization": f"Bearer {TOKEN}"}).status_code == 200
+
+
+def _allowlisted_client(client_ip, limiter=None):
+    import ipaddress
+
+    inner = Starlette(routes=[Route("/mcp", lambda r: PlainTextResponse("ok"), methods=["GET", "POST"])])
+    app = BearerAuthMiddleware(inner, TOKEN, limiter, allowed_clients=[ipaddress.ip_network("100.64.0.9/32")])
+    return TestClient(app, client=(client_ip, 5555))
+
+
+def test_allowlisted_client_passes():
+    r = _allowlisted_client("100.64.0.9").get("/mcp", headers={"Authorization": f"Bearer {TOKEN}"})
+    assert r.status_code == 200
+
+
+def test_client_outside_allowlist_is_refused_even_with_token():
+    r = _allowlisted_client("100.64.0.10").get("/mcp", headers={"Authorization": f"Bearer {TOKEN}"})
+    assert r.status_code == 403
+
+
+def test_client_outside_allowlist_cannot_trigger_global_lockout():
+    limiter = FailureLimiter(per_client=1000, global_limit=3)
+    attacker = _allowlisted_client("100.64.0.66", limiter)
+    for _ in range(10):
+        assert attacker.get("/mcp", headers={"Authorization": "Bearer wrong"}).status_code == 403
+    agent = _allowlisted_client("100.64.0.9", limiter)
+    assert agent.get("/mcp", headers={"Authorization": f"Bearer {TOKEN}"}).status_code == 200
