@@ -32,6 +32,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- A project whose folder, Xcode project or git repo is missing is now skipped with an error in the log.
+  Before, one moved folder stopped the whole server. Malformed or unsafe entries still stop it, and so
+  does a config with no usable project.
+- The watchdog log shows the server's own configuration error when a restart doesn't help.
 - `install.sh` now writes the LaunchAgent with the folder you actually cloned into. Before, the
   LaunchAgent always pointed at `~/hermes-mcp-mac`, so a clone anywhere else failed to start.
 
