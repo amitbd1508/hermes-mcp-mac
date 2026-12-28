@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import logging
 import os
 import re
 import stat
@@ -11,6 +12,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .validation import IDENT_RE
+
+log = logging.getLogger("hermes_mcp")
 
 DEFAULT_PORT = 8765
 DEFAULT_TIMEOUT = 20 * 60
@@ -27,6 +30,10 @@ BUNDLE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+")
 
 class ConfigError(Exception):
     pass
+
+
+class ProjectUnavailable(ConfigError):
+    """The entry is well formed, but its folder, Xcode project or repo isn't on disk right now."""
 
 
 @dataclass(frozen=True)
@@ -148,7 +155,7 @@ def _find_container(directory: Path, explicit: str | None) -> Path:
             raise ConfigError(f"container must be a file name ending in .xcworkspace or .xcodeproj: {explicit!r}")
         candidate = directory / explicit
         if not candidate.is_dir():
-            raise ConfigError(f"container not found: {candidate}")
+            raise ProjectUnavailable(f"container not found: {candidate}")
         return candidate
 
     workspaces = sorted(p for p in directory.glob("*.xcworkspace") if p.is_dir())
@@ -159,7 +166,28 @@ def _find_container(directory: Path, explicit: str | None) -> Path:
         raise ConfigError(f"{directory} has several Xcode workspaces/projects; set \"container\" in config.json")
     if len(projects) == 1:
         return projects[0]
-    raise ConfigError(f"no .xcworkspace or .xcodeproj found in {directory}")
+    raise ProjectUnavailable(f"no .xcworkspace or .xcodeproj found in {directory}")
+
+
+def parse_available_projects(raw: object) -> dict[str, Project]:
+    """Like parse_projects, but leave out projects that are missing from disk instead of refusing to start.
+
+    One moved or deleted folder must not take every other project down. Malformed or unsafe entries are still
+    errors, and so is a config with no usable project at all.
+    """
+    if not isinstance(raw, dict) or not raw:
+        return parse_projects(raw)
+    projects: dict[str, Project] = {}
+    skipped: list[str] = []
+    for name, value in raw.items():
+        try:
+            projects.update(parse_projects({name: value}))
+        except ProjectUnavailable as e:
+            log.error("skipping project %s: %s", name, e)
+            skipped.append(str(e))
+    if not projects:
+        raise ConfigError("config.json: no usable projects: " + "; ".join(skipped))
+    return projects
 
 
 def parse_projects(raw: object, *, check_fs: bool = True) -> dict[str, Project]:
@@ -191,7 +219,7 @@ def parse_projects(raw: object, *, check_fs: bool = True) -> dict[str, Project]:
         path = raw_path.resolve() if check_fs else raw_path
         if check_fs:
             if not path.is_dir():
-                raise ConfigError(f"config.json: project {name}: not a directory: {path}")
+                raise ProjectUnavailable(f"config.json: project {name}: not a directory: {path}")
             if path == Path("/") or path == home or path in home.parents:
                 raise ConfigError(f"config.json: project {name}: refusing overly broad path {path}")
             container = _find_container(path, container_name)
@@ -205,7 +233,7 @@ def parse_projects(raw: object, *, check_fs: bool = True) -> dict[str, Project]:
             repo = repo.resolve() if check_fs else repo
             if check_fs:
                 if not (repo / ".git").exists():
-                    raise ConfigError(f"config.json: project {name}: repo is not a git checkout: {repo}")
+                    raise ProjectUnavailable(f"config.json: project {name}: repo is not a git checkout: {repo}")
                 if repo == home or repo in home.parents:
                     raise ConfigError(f"config.json: project {name}: refusing overly broad repo {repo}")
             if path != repo and repo not in path.parents:
@@ -279,7 +307,8 @@ def load_config_file(path: Path, *, check_fs: bool = True) -> dict:
         raise ConfigError("config.json: test_simulator must be a simulator name such as \"iPhone 16\"")
     return {
         "android": parse_android(data.get("android")),
-        "projects": parse_projects(data.get("projects"), check_fs=check_fs),
+        "projects": parse_available_projects(data.get("projects")) if check_fs
+        else parse_projects(data.get("projects"), check_fs=False),
         "build_timeout": timeout,
         "test_simulator": sim,
     }

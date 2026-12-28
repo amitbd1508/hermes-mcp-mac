@@ -35,6 +35,8 @@ code="$(probe)"
 if [ "$code" != "000" ]; then
   log "restarted OK (HTTP $code)"
 else
-  log "still down after restart (is Tailscale connected?)"
+  # The server prints why it refused to start (never the token) as "hermes-mcp: configuration error: ...".
+  why="$(tail -n 1 "$HOME/Library/Logs/hermes-mcp/launchd.err.log" 2>/dev/null | grep '^hermes-mcp: ' | cut -c1-300)"
+  log "still down after restart (${why:-is Tailscale connected?})"
   exit 1
 fi
