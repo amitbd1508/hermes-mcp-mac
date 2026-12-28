@@ -63,7 +63,7 @@ def build_argv(project: Project, scheme: str, configuration: str, derived_data: 
     ]
 
 
-def test_argv(project: Project, scheme: str, simulator_udid: str) -> list[str]:
+def test_argv(project: Project, scheme: str, simulator_udid: str, result_bundle: Path | None = None) -> list[str]:
     scheme = validate_scheme(scheme)
     if not UDID_RE.fullmatch(simulator_udid):
         raise RunnerError("internal error: bad simulator id")
@@ -74,6 +74,7 @@ def test_argv(project: Project, scheme: str, simulator_udid: str) -> list[str]:
         "-sdk", "iphonesimulator",
         "-destination", f"platform=iOS Simulator,id={simulator_udid}",
         "-hideShellScriptEnvironment",
+        *(["-resultBundlePath", str(result_bundle)] if result_bundle else []),
         "test",
         *SIGNING_OFF,
     ]
@@ -378,3 +379,75 @@ def parse_adb_devices(out: str) -> list[tuple[str, str]]:
         if len(parts) >= 2:
             rows.append((parts[0], parts[1]))
     return rows
+
+
+# ---------------------------------------------------------------- test result parsing
+
+
+def summarize_xcresult_tests(data: dict) -> dict:
+    """Per-bundle counts and failing test names from `xcresulttool get test-results tests` JSON."""
+    bundles: list[dict] = []
+
+    def walk(node: dict, acc: dict, path: list[str]) -> None:
+        kind = node.get("nodeType")
+        if kind == "Test Case":
+            r = (node.get("result") or "").lower()
+            acc["total"] += 1
+            if r in ("passed", "expected failure"):
+                acc["passed"] += 1
+            elif r == "skipped":
+                acc["skipped"] += 1
+            else:
+                acc["failed"] += 1
+                if len(acc["failing_tests"]) < 50:
+                    acc["failing_tests"].append("/".join([*path, node.get("name", "?")]))
+            return
+        sub_path = path + [node["name"]] if kind == "Test Suite" and node.get("name") else path
+        for c in node.get("children") or []:
+            walk(c, acc, sub_path)
+
+    def find(node: dict) -> None:
+        if node.get("nodeType") in ("Unit test bundle", "UI test bundle"):
+            acc = {"bundle": node.get("name", "?"), "total": 0, "passed": 0, "failed": 0, "skipped": 0,
+                   "failing_tests": []}
+            for c in node.get("children") or []:
+                walk(c, acc, [])
+            bundles.append(acc)
+            return
+        for c in node.get("children") or []:
+            find(c)
+
+    for n in data.get("testNodes") or []:
+        find(n)
+    totals = {k: sum(b[k] for b in bundles) for k in ("total", "passed", "failed", "skipped")}
+    return {"bundles": bundles, "totals": totals}
+
+
+def summarize_junit_dir(root: Path, since: float) -> dict:
+    """Counts from Gradle JUnit XML files (build/test-results/**/*.xml) written after `since`."""
+    import xml.etree.ElementTree as ET
+
+    totals = {"total": 0, "passed": 0, "failed": 0, "skipped": 0}
+    failing: list[str] = []
+    files = 0
+    for f in sorted(root.glob("**/build/test-results/**/*.xml")):
+        if f.is_symlink() or not f.is_file() or f.stat().st_mtime < since:
+            continue
+        try:
+            el = ET.parse(f).getroot()
+        except ET.ParseError:
+            continue
+        suites = [el] if el.tag == "testsuite" else el.findall("testsuite")
+        files += 1
+        for s in suites:
+            for tc in s.findall("testcase"):
+                totals["total"] += 1
+                if tc.find("skipped") is not None:
+                    totals["skipped"] += 1
+                elif tc.find("failure") is not None or tc.find("error") is not None:
+                    totals["failed"] += 1
+                    if len(failing) < 50:
+                        failing.append(f"{tc.get('classname', '?')}.{tc.get('name', '?')}")
+                else:
+                    totals["passed"] += 1
+    return {"result_files": files, **totals, "failing_tests": failing}

@@ -19,6 +19,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   `device`, `system_image`).
 - `build_app` now uses a fixed per-project `-derivedDataPath` so the run tool can find the app.
 
+- `ios_crash_logs(process, limit)`: read-only summaries of the newest crash reports for two
+  allow-listed process names.
+- `run_tests` and the Android test tasks return `test_results`: total/passed/failed/skipped counts and
+  failing test names. `android_build` also accepts `:languagecore:test`.
+- Demo flags `-demo-replies` (iOS) and `demo_replies=true` (Android).
+
 - Watchdog LaunchAgent (`scripts/watchdog.sh`, `com.me.hermes-mcp.watchdog`) that checks the server
   at 8:00, 14:00 and 20:00 and restarts it if it stops answering. `install.sh` writes it.
 - README: copy-paste prompts for installing the server with an AI agent (Claude Code, Hermes) and
