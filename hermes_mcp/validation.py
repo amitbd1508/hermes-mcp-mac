@@ -66,7 +66,7 @@ def clamp_lines(value: object, default: int = 200) -> int:
 
 BRANCH_RE = re.compile(r"[A-Za-z0-9._/-]+")
 UDID_RE = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
-DEMO_FLAGS = ("-demo-preview", "-demo-bangla", "-demo-rewrite")
+DEMO_FLAGS = ("-demo-preview", "-demo-bangla", "-demo-rewrite", "-demo-replies")
 DEMO_TEXT_FLAG = "-demo-text"
 MAX_DEMO_TEXT = 80
 
@@ -117,15 +117,16 @@ def validate_launch_args(value: object) -> list[str]:
             i += 2
         else:
             raise ValidationError(
-                f"launch arg {_short(a)} not allowed; use -demo-preview, -demo-bangla, -demo-rewrite, -demo-text <text>"
+                f"launch arg {_short(a)} not allowed; use -demo-preview, -demo-bangla, -demo-rewrite, -demo-replies, -demo-text <text>"
             )
     return out
 
 
 # ---------------------------------------------------------------- android inputs
 
-ANDROID_TASKS = ("assembleDebug", "testDebugUnitTest", "lintDebug", "connectedDebugAndroidTest")
-ANDROID_BOOL_EXTRAS = ("demo_preview", "demo_bangla", "demo_rewrite")
+ANDROID_TASKS = ("assembleDebug", "testDebugUnitTest", ":languagecore:test", "lintDebug", "connectedDebugAndroidTest")
+ANDROID_TEST_TASKS = ("testDebugUnitTest", ":languagecore:test", "connectedDebugAndroidTest")
+ANDROID_BOOL_EXTRAS = ("demo_preview", "demo_bangla", "demo_rewrite", "demo_replies")
 EMULATOR_SERIAL_RE = re.compile(r"emulator-[0-9]{4,5}")
 
 
@@ -142,11 +143,11 @@ def validate_emulator_serial(value: object) -> str:
 
 
 def validate_android_extras(value: object) -> list[tuple[str, str, str]]:
-    """Return (am-flag, key, value) triples. Only demo_preview/bangla/rewrite=true and demo_text=<1-80 chars>."""
+    """Return (am-flag, key, value) triples. Only demo_preview/bangla/rewrite/replies=true and demo_text=<1-80 chars>."""
     if value is None:
         return []
-    if not isinstance(value, list) or len(value) > 4:
-        raise ValidationError("extras must be a list of at most 4 strings")
+    if not isinstance(value, list) or len(value) > 5:
+        raise ValidationError("extras must be a list of at most 5 strings")
     out: list[tuple[str, str, str]] = []
     seen: set[str] = set()
     for item in value:
@@ -166,6 +167,6 @@ def validate_android_extras(value: object) -> list[tuple[str, str, str]]:
             out.append(("--es", key, val))
         else:
             raise ValidationError(
-                f"extra {_short(key)} not allowed; use demo_preview=true, demo_bangla=true, demo_rewrite=true, demo_text=<text>"
+                f"extra {_short(key)} not allowed; use demo_preview=true, demo_bangla=true, demo_rewrite=true, demo_replies=true, demo_text=<text>"
             )
     return out

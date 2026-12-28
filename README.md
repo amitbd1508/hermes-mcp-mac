@@ -28,7 +28,7 @@ its tests, and read the logs. It can't do anything else.
 
 ## Why it's safe to point an agent at
 
-The agent is treated as **untrusted**. It gets thirteen narrow tools (see [Tools](#tools)) and nothing more:
+The agent is treated as **untrusted**. It gets fourteen narrow tools (see [Tools](#tools)) and nothing more:
 
 - **No shell, ever.** `xcodebuild`, `xcrun simctl`, `git`, `xcodegen`, `gradlew` and `adb` run from
   fixed argument lists. Nothing the agent sends is ever parsed by a shell on the Mac.
@@ -168,8 +168,8 @@ Steps:
 6. Verify without printing the token. Load it with `set -a; source ~/.config/hermes-mcp/env; set +a`
    and use "$MCP_TOKEN" in the header (commands are in the README's "Test it with curl" section):
    - A POST to http://$BIND_ADDR:8765/mcp with no token returns 401.
-   - With the token, tools/list returns exactly these thirteen tools: list_projects, build_app,
-     run_tests, list_simulators, get_last_log, sync_repo, ios_run_in_simulator, ios_screenshot,
+   - With the token, tools/list returns exactly these fourteen tools: list_projects, build_app,
+     run_tests, list_simulators, get_last_log, ios_crash_logs, sync_repo, ios_run_in_simulator, ios_screenshot,
      android_build, android_emulator_start, android_install_launch, android_enable_keyboard,
      android_screenshot.
    - list_projects returns the names I chose.
@@ -334,9 +334,10 @@ Allow only your agent's machine to reach port 8765:
 |---|---|---|
 | `list_projects` | none | The project names in the allow list |
 | `build_app` | `project`, `scheme`, `configuration` (default `"Debug"`) | `exit_code`, `timed_out`, `summary`, `error_count`, `warning_count`, `first_errors`, `last_lines` (last 100 lines), `log_path` |
-| `run_tests` | `project`, `scheme` | Same as `build_app`, plus `simulator` and XCTest / Swift Testing counts when found |
+| `run_tests` | `project`, `scheme` | Same as `build_app`, plus `simulator`, `test_results` (total / passed / failed / skipped per bundle and failing test names, from `xcresulttool`) and `result_bundle` |
 | `list_simulators` | none | Available iOS simulators: `name`, `udid`, `state`, `runtime`, newest runtime first |
 | `get_last_log` | `project`, `lines` (default 200, max 2000) | `log_path` and the tail of the most recent build or test log for that project |
+| `ios_crash_logs` | `process`: `KeyboardExtension` (default) or `LocalAIKeyboard`; `limit` (1–10, default 1) | Newest crash reports from `~/Library/Logs/DiagnosticReports`: timestamp, exception, termination reason and the crashed thread's backtrace (max 80 frames). Read-only |
 
 `project` must be an exact name from `list_projects`. Anything invalid is rejected before any process
 starts. Only one `build_app` or `run_tests` runs at a time; a second call gets a `busy` error
@@ -351,11 +352,11 @@ every command they run times out after `build_timeout_seconds`.
 | Tool | Arguments | What it does |
 |---|---|---|
 | `sync_repo` | `branch` (must match `^[A-Za-z0-9._/-]+$`, no leading `-`, no `..`) | `git fetch`, `git checkout --detach origin/<branch>`, then `xcodegen` in `ios/` if `ios/project.yml` exists. Returns `commit` (`git log --oneline -1`). Never pushes, resets or deletes; git refuses the checkout if it would overwrite local changes. |
-| `ios_run_in_simulator` | `udid` (optional), `launch_args` (optional) | Boots the simulator (default: booted iPhone, else newest iPhone), opens the simulator window (Simulator.app, or Device Hub on Xcode 27+), installs the `.app` from the last `build_app`, launches the fixed `bundle_id`. `launch_args`: only `-demo-preview`, `-demo-bangla`, `-demo-rewrite`, `-demo-text <1-80 chars>`. |
+| `ios_run_in_simulator` | `udid` (optional), `launch_args` (optional) | Boots the simulator (default: booted iPhone, else newest iPhone), opens the simulator window (Simulator.app, or Device Hub on Xcode 27+), installs the `.app` from the last `build_app`, launches the fixed `bundle_id`. `launch_args`: only `-demo-preview`, `-demo-bangla`, `-demo-rewrite`, `-demo-replies`, `-demo-text <1-80 chars>`. |
 | `ios_screenshot` | `udid` (optional) | PNG of the simulator as MCP image content. |
-| `android_build` | `task`: `assembleDebug`, `testDebugUnitTest`, `lintDebug` or `connectedDebugAndroidTest` | `./gradlew <task>` in `android/`. Returns `exit_code`, `last_lines` (100), `log_path`. Connected tests are pinned to the emulator via `ANDROID_SERIAL`. |
+| `android_build` | `task`: `assembleDebug`, `testDebugUnitTest`, `:languagecore:test`, `lintDebug` or `connectedDebugAndroidTest` | `./gradlew <task>` in `android/`. Returns `exit_code`, `last_lines` (100), `log_path`, and for test tasks `test_results` (counts and failing test names). Connected tests are pinned to the emulator via `ANDROID_SERIAL`. |
 | `android_emulator_start` | none | Starts the `lak_pixel` AVD headless (creates it once from the configured Pixel 7 / Google APIs arm64 image if missing) and waits for boot. The emulator keeps running across server restarts. |
-| `android_install_launch` | `extras` (optional) | `adb install -r` of `android/app/build/outputs/apk/debug/app-debug.apk`, then launches the fixed `android_package`. `extras`: only `demo_preview=true`, `demo_bangla=true`, `demo_rewrite=true`, `demo_text=<1-80 chars>`. |
+| `android_install_launch` | `extras` (optional) | `adb install -r` of `android/app/build/outputs/apk/debug/app-debug.apk`, then launches the fixed `android_package`. `extras`: only `demo_preview=true`, `demo_bangla=true`, `demo_rewrite=true`, `demo_replies=true`, `demo_text=<1-80 chars>`. |
 | `android_enable_keyboard` | none | `ime enable` + `ime set` for `<android_package>/<android_ime>`. Emulator only. |
 | `android_screenshot` | none | PNG of the emulator (`adb exec-out screencap -p`) as MCP image content. |
 

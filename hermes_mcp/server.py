@@ -21,11 +21,12 @@ from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 
-from . import runner
+from . import crashlogs, runner
 from .auth import BearerAuthMiddleware, FailureLimiter
 from .config import ConfigError, Settings, load_env_file, load_settings
 from .redact import redact
 from .validation import (
+    ANDROID_TEST_TASKS,
     ValidationError,
     clamp_lines,
     resolve_project,
@@ -164,7 +165,10 @@ def create_server(settings: Settings) -> MCPServer:
 
     @mcp.tool()
     async def run_tests(project: str, scheme: str) -> dict:
-        """Run `xcodebuild test` for an allow-listed project on an iOS Simulator."""
+        """Run `xcodebuild test` for an allow-listed project on an iOS Simulator.
+
+        Also returns per-bundle total/passed/failed/skipped counts and failing test names (from xcresulttool).
+        """
         started = time.monotonic()
         proj = project_or_error("run_tests", project, started)
         try:
@@ -173,15 +177,31 @@ def create_server(settings: Settings) -> MCPServer:
             if code != 0:
                 raise runner.RunnerError("could not list simulators (is Xcode installed and its license accepted?)")
             sim = runner.choose_simulator(runner.parse_simulators(out), settings.test_simulator)
-            argv = runner.test_argv(proj, scheme, sim["udid"])
+            bundle = runner.new_log_path(settings.log_dir, proj.name, "test").with_suffix(".xcresult")
+            argv = runner.test_argv(proj, scheme, sim["udid"], bundle)
         except (ValidationError, runner.RunnerError, json.JSONDecodeError) as e:
             _audit("run_tests", proj.name, "rejected", started, reason=str(e))
             raise ToolError(safe(str(e))) from None
         except FileNotFoundError:
             raise ToolError("xcrun not found; install Xcode") from None
-        return await run_xcodebuild(
+        out = await run_xcodebuild(
             "run_tests", proj, "test", argv, started, scheme=scheme, simulator=f"{sim['name']} ({sim['runtime']})"
         )
+        if bundle.is_dir():
+            code, raw = await runner.run_capture(
+                [runner.XCRUN, "xcresulttool", "get", "test-results", "tests", "--path", str(bundle)], timeout=120)
+            try:
+                if code != 0:
+                    raise ValueError(f"xcresulttool exit {code}")
+                res = runner.summarize_xcresult_tests(json.loads(raw))
+                res["failing_tests"] = [safe(n) for b in res["bundles"] for n in b["failing_tests"]]
+                out["test_results"] = res
+            except (ValueError, json.JSONDecodeError) as e:
+                out["test_results"] = {"error": safe(str(e)[:300])}
+            out["result_bundle"] = str(bundle)
+        else:
+            out["test_results"] = {"error": "no result bundle produced"}
+        return out
 
     @mcp.tool()
     async def list_simulators() -> list[dict]:
@@ -215,6 +235,26 @@ def create_server(settings: Settings) -> MCPServer:
         text = safe(runner.tail_file(path, n))
         _audit("get_last_log", proj.name, "ok", started, lines=n)
         return {"project": proj.name, "log_path": str(path), "lines": n, "text": text}
+
+    @mcp.tool()
+    async def ios_crash_logs(process: str = "KeyboardExtension", limit: int = 1) -> dict:
+        """Read-only: newest crash reports (.ips) for KeyboardExtension or LocalAIKeyboard from
+        ~/Library/Logs/DiagnosticReports. Returns only timestamp, exception type/codes, termination
+        reason and the crashed thread's backtrace (max 80 frames). limit 1-10."""
+        started = time.monotonic()
+        try:
+            proc, n = crashlogs.validate(process, limit)
+        except crashlogs.CrashLogError as e:
+            _audit("ios_crash_logs", None, "rejected", started, reason=str(e))
+            raise ToolError(str(e)) from None
+        reports = []
+        for path in crashlogs.newest(proc, n):
+            try:
+                reports.append(crashlogs.summarize(path))
+            except (OSError, ValueError) as e:
+                reports.append({"file": path.name, "error": safe(str(e)[:200])})
+        _audit("ios_crash_logs", None, "ok", started, process=proc, count=len(reports))
+        return {"process": proc, "count": len(reports), "reports": reports}
 
     # ------------------------------------------------------------ demo tools
 
@@ -294,7 +334,8 @@ def create_server(settings: Settings) -> MCPServer:
         """Boot a simulator (default: the booted iPhone, else the newest iPhone), open Simulator.app, install the
         last build_app result of LocalAIKeyboard and launch com.amitbd1508.localaikeyboard.
 
-        launch_args may contain only: -demo-preview, -demo-bangla, -demo-rewrite, -demo-text <text, max 80 chars>.
+        launch_args may contain only: -demo-preview, -demo-bangla, -demo-rewrite, -demo-replies,
+        -demo-text <text, max 80 chars>.
         """
         started = time.monotonic()
         try:
@@ -414,8 +455,10 @@ def create_server(settings: Settings) -> MCPServer:
     async def android_build(task: str) -> dict:
         """Run ./gradlew <task> in ~/dev/local-ai-keyboard/android.
 
-        Allowed tasks: assembleDebug, testDebugUnitTest, lintDebug, connectedDebugAndroidTest (emulator only).
-        Returns exit code, the last 100 lines of output and the log path.
+        Allowed tasks: assembleDebug, testDebugUnitTest, :languagecore:test, lintDebug,
+        connectedDebugAndroidTest (emulator only).
+        Returns exit code, the last 100 lines of output and the log path; for test tasks also total/passed/failed/
+        skipped counts and failing test names from build/test-results/**/*.xml.
         """
         started = time.monotonic()
         try:
@@ -437,6 +480,7 @@ def create_server(settings: Settings) -> MCPServer:
         if build_lock.locked():
             _audit("android_build", proj.name, "busy", started)
             raise ToolError(f"busy: a {busy.get('action')} of {busy.get('project')} is already running; try later")
+        run_started = time.time() - 1
         async with build_lock:
             busy.update(project=proj.name, action=f"android {t}")
             log_path = runner.new_log_path(settings.log_dir, proj.name, f"android-{t}")
@@ -454,7 +498,8 @@ def create_server(settings: Settings) -> MCPServer:
                task=t, exit_code=result.exit_code, log=str(log_path))
         return {"task": t, "ok": ok, "exit_code": result.exit_code, "timed_out": result.timed_out,
                 "duration_s": round(result.duration, 1), "last_lines": safe(runner.tail_file(log_path, 100)),
-                "log_path": str(log_path)}
+                "log_path": str(log_path),
+                **({"test_results": runner.summarize_junit_dir(adir, run_started)} if t in ANDROID_TEST_TASKS else {})}
 
     @mcp.tool()
     async def android_emulator_start() -> dict:
@@ -524,9 +569,11 @@ def create_server(settings: Settings) -> MCPServer:
 
     @mcp.tool()
     async def android_install_launch(extras: list[str] | None = None) -> dict:
-        """adb install -r the debug APK on the emulator and launch com.amitbd1508.localaikeyboard.
+        """adb install -r the debug APK on the emulator, then
+        `adb -s emulator-NNNN shell am start -W -n com.amitbd1508.localaikeyboard/.MainActivity <extras>`.
 
-        extras may contain only: demo_preview=true, demo_bangla=true, demo_rewrite=true, demo_text=<max 80 chars>.
+        extras may contain only: demo_preview=true, demo_bangla=true, demo_rewrite=true, demo_replies=true,
+        demo_text=<max 80 chars>.
         """
         started = time.monotonic()
         try:
@@ -545,8 +592,7 @@ def create_server(settings: Settings) -> MCPServer:
         steps.append({"step": "install", "exit_code": code, "output": safe(out[-1500:])})
         if code == 0:
             # `adb shell` hands a command line to the device's sh, so every word is quoted.
-            words = ["am", "start", "-W", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER",
-                     "-p", proj.android_package]
+            words = ["am", "start", "-W", "-n", f"{proj.android_package}/.MainActivity"]
             for flag, k, v in ex:
                 words += [flag, k, v]
             code, out = await adb_run(a, serial, "shell", " ".join(shlex.quote(w) for w in words))
