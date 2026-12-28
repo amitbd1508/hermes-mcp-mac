@@ -6,11 +6,12 @@ It wraps the whole app, so nothing (including the MCP transport) runs before the
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import json
 import logging
 import time
 from collections import deque
-from typing import Callable
+from typing import Callable, Iterable
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -73,12 +74,30 @@ class FailureLimiter:
 
 
 class BearerAuthMiddleware:
-    def __init__(self, app: ASGIApp, token: str, limiter: FailureLimiter | None = None):
+    def __init__(
+        self,
+        app: ASGIApp,
+        token: str,
+        limiter: FailureLimiter | None = None,
+        allowed_clients: Iterable[ipaddress.IPv4Network | ipaddress.IPv6Network] = (),
+    ):
         if not token:
             raise ValueError("token required")
         self.app = app
         self._expected = f"Bearer {token}".encode("ascii")
         self.limiter = limiter or FailureLimiter()
+        self.allowed_clients = tuple(allowed_clients)
+
+    def _client_allowed(self, client: str) -> bool:
+        if not self.allowed_clients:
+            return True
+        try:
+            addr = ipaddress.ip_address(client)
+        except ValueError:
+            return False
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+            addr = addr.ipv4_mapped
+        return any(addr in net for net in self.allowed_clients)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
@@ -87,6 +106,13 @@ class BearerAuthMiddleware:
         if scope["type"] not in ("http", "websocket"):
             return
         client = (scope.get("client") or ("unknown", 0))[0]
+
+        # Checked before the limiter and the token, so a peer outside the allowlist can neither
+        # guess tokens nor push the global failure count up and lock the real agent out.
+        if not self._client_allowed(client):
+            log.warning("rejected peer %s (not in ALLOWED_CLIENTS)", client)
+            await _reply(scope, send, 403, "forbidden", {})
+            return
 
         wait = self.limiter.blocked_for(client)
         if wait > 0:

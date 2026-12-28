@@ -53,6 +53,8 @@ if [ ! -f "$ENV_FILE" ]; then
   {
     echo "BIND_ADDR=$TS_IP"
     echo "MCP_TOKEN=$(openssl rand -hex 32)"
+    echo "# Recommended: your agent's Tailscale IP, so no other device can reach the tools or trip the lockout."
+    echo "# ALLOWED_CLIENTS=100.x.y.z"
   } > "$ENV_FILE"
   chmod 600 "$ENV_FILE"
 else

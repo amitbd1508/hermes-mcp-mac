@@ -171,3 +171,14 @@ def test_build_timeout_kills(settings, tmp_path, monkeypatch):
     with TestClient(create_app(settings), base_url=BASE) as c:
         out = data_of(call(c, "build_app", project="MyApp", scheme="A"))
     assert out["timed_out"] is True and "TIMED OUT" in out["summary"]
+
+
+@pytest.mark.parametrize("tool,args", [("sync_repo", {"branch": "main"}), ("ios_run_in_simulator", {})])
+def test_demo_tools_reject_and_audit_without_repo_project(client, caplog, tool, args):
+    # With no repo-backed project configured, the tool must fail cleanly and still write an audit record.
+    caplog.set_level("INFO", logger="hermes_mcp.audit")
+    result = call(client, tool, **args)
+    assert result["isError"]
+    assert "exactly one project" in text_of(result)
+    records = [json.loads(r.getMessage()) for r in caplog.records if r.name == "hermes_mcp.audit"]
+    assert any(r["tool"] == tool and r["result"] == "rejected" and r["project"] is None for r in records)
